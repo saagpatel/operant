@@ -35,6 +35,14 @@ does not dispatch paid providers.
 
 # Boundaries
 
+- Changing any of the four canonical case files (`operant_cases.json` and
+  `operant_axis{2,3,4}_cases.json`) or their SHA-256 digests in
+  `lab/public/evaluation-split-registry.json` requires the owner's separate,
+  explicit approval. Record that approval in the commit or PR making the change.
+  For experiments, keep new or modified cases in a separate file outside the
+  default root `operant*_cases.json` glob. Select it with `OPERANT_CASES` for
+  decision cases or `OPERANT_AXIS3_CASES` for orchestration cases. Leave the
+  canonical files and registry untouched.
 - `score_orchestration.py` and `score_orchestration_judge.py` are hash-bound.
 - `lab/public/` and `mcp/src/*.generated.ts` are generated or hash-bound public
   evidence; preserve their bytes unless the task explicitly governs regeneration.
