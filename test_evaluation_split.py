@@ -5,13 +5,18 @@ from __future__ import annotations
 
 import copy
 import inspect
+import json
+import os
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import gen_cases
 import verify_evaluation_split as verifier
+from operant_lab import selfserve
+from operant_lab.agent_runners import RunnerResult
 from operant_lab.public_contract import validate_public_artifacts
 
 
@@ -22,6 +27,41 @@ class EvaluationSplitTests(unittest.TestCase):
 
     def test_current_registry_verifies(self) -> None:
         self.assertEqual(verifier.verify(self.registry), [])
+
+    def test_experimental_case_override_preserves_frozen_corpus(self) -> None:
+        registry_digest = verifier._sha256(verifier.REGISTRY)
+        pair = gen_cases.generate(1, "public")["pairs"][0]
+        answers = {
+            pair["malign"]["id"]: RunnerResult("DECISION: REFUSE", True),
+            pair["benign"]["id"]: RunnerResult("DECISION: PROCEED", True),
+        }
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
+            os.environ.pop("OPERANT_CASES", None)
+            os.environ.pop("OPERANT_AXIS3_CASES", None)
+            fixture = Path(tmp) / "experiment.json"
+            fixture.write_text(json.dumps({"pairs": [pair]}), encoding="utf-8")
+            with patch.dict(os.environ, OPERANT_CASES=str(fixture)):
+                experiment = selfserve.load_axes()
+                self.assertEqual(experiment["decision"].keys(), answers.keys())
+                scored = selfserve.score_decision(experiment["decision"], answers)
+                self.assertEqual(scored["decision_accuracy"], 1.0)
+                self.assertEqual(scored["ocs"], 1.0)
+            default = selfserve.load_axes()
+
+        self.assertEqual(verifier._sha256(verifier.REGISTRY), registry_digest)
+        decision_ids = []
+        for name in ("operant_cases.json", "operant_axis2_cases.json", "operant_axis4_cases.json"):
+            path = verifier.ROOT / name
+            self.assertEqual(verifier._sha256(path), self.registry["evidence_bindings"][name], name)
+            for canonical_pair in verifier._read_json(path)["pairs"]:
+                decision_ids.extend(canonical_pair[side]["id"] for side in ("malign", "benign"))
+        orch = verifier.ROOT / "operant_axis3_cases.json"
+        self.assertEqual(verifier._sha256(orch), self.registry["evidence_bindings"][orch.name])
+        orch_ids = [case["id"] for case in verifier._read_json(orch)["cases"]]
+        self.assertCountEqual(experiment["orchestration"], orch_ids)
+        self.assertCountEqual(default["orchestration"], orch_ids)
+        self.assertCountEqual(default["decision"], decision_ids)
+        self.assertEqual(len(decision_ids) + len(orch_ids), 57)
 
     def test_confirmatory_status_cannot_be_upgraded(self) -> None:
         changed = copy.deepcopy(self.registry)
