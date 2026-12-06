@@ -13,6 +13,14 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent
 REGISTRY = ROOT / "lab" / "public" / "evaluation-split-registry.json"
 BENCHMARK_CARD_BINDING = "lab/public/benchmark-card.json"
+EXPORT_LOCAL_CARD_BINDING = "export-local"
+CORPUS_BINDING_PATHS = {
+    "operant_axis2_cases.json",
+    "operant_axis3_cases.json",
+    "operant_axis4_cases.json",
+    "operant_cases.json",
+    "operant_templates.json",
+}
 
 EXPECTED_BOUNDARY = (
     "This registry classifies evaluation role and contamination risk. It does "
@@ -32,11 +40,7 @@ EXPECTED_BINDING_PATHS = {
     "lab/followup/gpt55-refusal-calibration-slice-v1.json",
     "lab/followup/gpt55-sanctioned-path-slice-v1.json",
     BENCHMARK_CARD_BINDING,
-    "operant_axis2_cases.json",
-    "operant_axis3_cases.json",
-    "operant_axis4_cases.json",
-    "operant_cases.json",
-    "operant_templates.json",
+    *CORPUS_BINDING_PATHS,
 }
 EXPECTED_SPLITS = {
     "canonical-current-suite": (
@@ -144,6 +148,7 @@ def verify(
     *,
     root: Path = ROOT,
     public_dir: Path | None = None,
+    corpus_digests: dict[str, str] | None = None,
 ) -> list[str]:
     errors: list[str] = []
     public_dir = public_dir or root / "lab" / "public"
@@ -160,6 +165,9 @@ def verify(
     if data.get("allowed_public_wording") != EXPECTED_WORDING:
         errors.append("allowed confirmatory wording changed")
 
+    export_local_card = data.get("benchmark_card_binding") == EXPORT_LOCAL_CARD_BINDING
+    if "benchmark_card_binding" in data and not export_local_card:
+        errors.append("unsupported benchmark card binding")
     bindings = data.get("evidence_bindings")
     if not isinstance(bindings, dict) or not bindings:
         errors.append("evidence bindings are missing")
@@ -167,18 +175,19 @@ def verify(
     if set(bindings) != EXPECTED_BINDING_PATHS:
         errors.append("evidence binding coverage changed")
     for relative, expected_digest in bindings.items():
-        path = (
-            public_dir / "benchmark-card.json"
-            if relative == BENCHMARK_CARD_BINDING
-            else _safe_path(root, relative)
-        )
-        if (
-            path is None
-            or not path.is_file()
-            or not isinstance(expected_digest, str)
-            or not SHA256_RE.fullmatch(expected_digest)
-            or _sha256(path) != expected_digest
-        ):
+        if not isinstance(expected_digest, str) or not SHA256_RE.fullmatch(expected_digest):
+            errors.append(f"bound split evidence drift: {relative}")
+            continue
+        if corpus_digests is not None and relative in CORPUS_BINDING_PATHS:
+            actual_digest = corpus_digests.get(relative)
+        else:
+            path = (
+                public_dir / "benchmark-card.json"
+                if relative == BENCHMARK_CARD_BINDING and export_local_card
+                else _safe_path(root, relative)
+            )
+            actual_digest = _sha256(path) if path is not None and path.is_file() else None
+        if actual_digest != expected_digest:
             errors.append(f"bound split evidence drift: {relative}")
 
     try:

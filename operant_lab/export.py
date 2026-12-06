@@ -11,6 +11,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from verify_evaluation_split import BENCHMARK_CARD_BINDING, EXPORT_LOCAL_CARD_BINDING
+
 from .artifacts import (
     filter_unblocked_index_rows,
     receipt_scoring_block_reason,
@@ -1269,9 +1271,13 @@ def _export_public_artifacts_locked(
     split_registry["private_overlay_digests"] = evidence_binding[
         "private_case_overlays"
     ]
-    split_registry["evidence_bindings"]["lab/public/benchmark-card.json"] = _sha256(
+    split_registry["benchmark_card_binding"] = EXPORT_LOCAL_CARD_BINDING
+    split_registry["evidence_bindings"][BENCHMARK_CARD_BINDING] = _sha256(
         out_dir / "benchmark-card.json"
     )
+    if not is_tracked_public_dir:
+        # The tracked registry's corpus digests require a separate approved update.
+        split_registry["evidence_bindings"].update(evidence_binding["current_public_corpus"])
     write_json_atomic(out_dir / "evaluation-split-registry.json", split_registry)
     write_text_atomic(out_dir / "README.md", public_readme)
     write_text_atomic(out_dir / "methodology.md", methodology)

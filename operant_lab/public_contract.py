@@ -11,6 +11,9 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from verify_evaluation_split import CORPUS_BINDING_PATHS
+from verify_evaluation_split import verify as verify_evaluation_split
+
 from .artifacts import VALID_EVALUATION_ROLES
 from .lineage import validate_lineage_checkpoint
 from .public_generation import (
@@ -101,13 +104,7 @@ EXPECTED_BINDING_KEYS = {
         "operant_orchestration_judge_index.jsonl",
         "operant_orchestration_judge_opus_index.jsonl",
     },
-    "current_public_corpus": {
-        "operant_cases.json",
-        "operant_axis2_cases.json",
-        "operant_axis3_cases.json",
-        "operant_axis4_cases.json",
-        "operant_templates.json",
-    },
+    "current_public_corpus": CORPUS_BINDING_PATHS,
     "current_public_protocol": {
         "score_operant.py",
         "score_orchestration.py",
@@ -246,10 +243,17 @@ def git_export_head(root: Path) -> str:
 
 
 def git_export_digests(root: Path, commit: str) -> dict[Path, str]:
-    if not GIT_COMMIT_RE.fullmatch(commit):
+    object_format = _git_source_output(root, "rev-parse", "--show-object-format") or b""
+    commit_length = {b"sha1": 40, b"sha256": 64}.get(object_format.strip())
+    if len(commit) != commit_length or not GIT_COMMIT_RE.fullmatch(commit):
         raise RuntimeError("export_source.commit must be a full Git commit SHA")
-    if _git_source_output(root, "cat-file", "-t", commit) != b"commit\n":
+    resolved = _git_source_output(
+        root, "rev-parse", "--verify", "--end-of-options", f"{commit}^{{commit}}"
+    )
+    if resolved is None:
         raise RuntimeError(f"export commit {commit} is unavailable; fetch full history")
+    if resolved != f"{commit}\n".encode("ascii"):
+        raise RuntimeError("export_source.commit must be a full Git commit SHA")
     digests = {}
     for path in EXPORT_SOURCE_PATHS:
         data = _git_source_output(root, "cat-file", "blob", f"{commit}:{path.as_posix()}")
@@ -298,6 +302,7 @@ def _validate_public_source(
     label: str = "benchmark-card.json",
 ) -> None:
     committed_digests = None
+    dirty = False
     clean_source_error = f"{label}: tracked public artifacts require a clean git-commit export_source"
     if tracked and "export_source" not in binding:
         errors.append(clean_source_error)
@@ -323,8 +328,8 @@ def _validate_public_source(
         except RuntimeError as exc:
             errors.append(f"{label}: {exc}")
             return
-        # A dirty export explicitly binds the live bytes and requires its base commit.
-        if not source.get("dirty"):
+        dirty = source.get("dirty", False)
+        if not dirty:
             committed_digests = git_digests
 
     def digest(path: Path) -> str | None:
@@ -346,6 +351,9 @@ def _validate_public_source(
             f"{label}: evidence binding exporter digest does not match {exporter}"
         )
     for group, paths in CURRENT_BINDING_PATHS.items():
+        if dirty and group == "current_public_corpus":
+            # The card retains the export-time corpus digests, covered by the source bundle.
+            continue
         expected = {name: digest(path) for name, path in sorted(paths.items())}
         if None not in expected.values() and binding.get(group) != expected:
             errors.append(
@@ -921,14 +929,20 @@ def _validate_public_artifacts_locked(
         _walk_forbidden_keys(card, str(path.relative_to(public_dir)), errors)
 
     if isinstance(split_registry, dict):
-        from verify_evaluation_split import verify as verify_evaluation_split
-
+        binding = benchmark.get("evidence_binding") if isinstance(benchmark, dict) else None
+        corpus_digests = None
+        if isinstance(binding, dict) and "export_source" in binding:
+            # The card check verifies these against Git for clean exports. Dirty exports
+            # retain the export-time digests for comparison with the split registry.
+            corpus = binding.get("current_public_corpus")
+            corpus_digests = corpus if isinstance(corpus, dict) else {}
         errors.extend(
             f"evaluation-split-registry.json: {error}"
             for error in verify_evaluation_split(
                 split_registry,
                 root=ROOT,
                 public_dir=public_dir,
+                corpus_digests=corpus_digests,
             )
         )
 
