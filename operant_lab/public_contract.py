@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import statistics
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -136,8 +138,14 @@ CURRENT_BINDING_PATHS = {
         "public_generation.py": Path("operant_lab") / "public_generation.py",
     },
 }
+EXPORTER_PATH = Path("operant_lab") / "export.py"
+EXPORT_SOURCE_PATHS = (
+    EXPORTER_PATH,
+    *(path for paths in CURRENT_BINDING_PATHS.values() for path in paths.values()),
+)
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+GIT_COMMIT_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 PRIVATE_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.json$")
 RECEIPT_KEY_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\.json$"
@@ -211,6 +219,94 @@ def _safe_sha256(path: Path, *, label: str, errors: list[str]) -> str | None:
             f"benchmark-card.json: cannot read required evidence bytes for {label}"
         )
         return None
+
+
+def _git_source_output(root: Path, *args: str) -> bytes | None:
+    try:
+        result = subprocess.run(
+            ["git", "--no-replace-objects", *args],
+            cwd=root,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def git_export_head(root: Path) -> str:
+    output = _git_source_output(root, "rev-parse", "--verify", "HEAD")
+    commit = (output or b"").decode("ascii", errors="replace").strip()
+    if not GIT_COMMIT_RE.fullmatch(commit):
+        raise RuntimeError("cannot bind public export: Git HEAD is unavailable")
+    return commit
+
+
+def git_export_digests(root: Path, commit: str) -> dict[Path, str]:
+    if not GIT_COMMIT_RE.fullmatch(commit):
+        raise RuntimeError("export_source.commit must be a full Git commit SHA")
+    if _git_source_output(root, "cat-file", "-t", commit) != b"commit\n":
+        raise RuntimeError(f"export commit {commit} is unavailable; fetch full history")
+    digests = {}
+    for path in EXPORT_SOURCE_PATHS:
+        data = _git_source_output(root, "cat-file", "blob", f"{commit}:{path.as_posix()}")
+        if data is None:
+            raise RuntimeError(
+                f"export commit {commit} has unavailable source bytes for {path}; "
+                "fetch full history and verify the recorded commit"
+            )
+        digests[path] = hashlib.sha256(data).hexdigest()
+    return digests
+
+
+def _validate_public_source(binding: dict[str, Any], errors: list[str]) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    committed_digests = None
+    if "export_source" in binding:
+        source = binding["export_source"]
+        if not isinstance(source, dict) or source.get("kind") != "git-commit":
+            # TODO: Support retained source bundles with exact generation-manifest coverage.
+            errors.append("benchmark-card.json: unsupported export_source kind")
+            return
+        if not isinstance(source.get("commit"), str) or not isinstance(
+            source.get("dirty", False), bool
+        ):
+            errors.append("benchmark-card.json: malformed export_source")
+            return
+        try:
+            git_digests = git_export_digests(repo_root, source["commit"])
+        except RuntimeError as exc:
+            errors.append(f"benchmark-card.json: {exc}")
+            return
+        # A dirty export explicitly binds the live bytes and requires its base commit.
+        if not source.get("dirty"):
+            committed_digests = git_digests
+
+    def digest(path: Path) -> str | None:
+        if committed_digests is not None:
+            return committed_digests[path]
+        live_path = repo_root / path
+        if not live_path.is_file():
+            errors.append(f"benchmark-card.json: current checkout is missing {path}")
+            return None
+        return _safe_sha256(live_path, label=path.name, errors=errors)
+
+    origin = (
+        "the current checkout bytes" if committed_digests is None else "the export commit bytes"
+    )
+    exporter_digest = digest(EXPORTER_PATH)
+    if exporter_digest is not None and binding.get("exporter_sha256") != exporter_digest:
+        exporter = "the current exporter" if committed_digests is None else "the export commit"
+        errors.append(
+            f"benchmark-card.json: evidence binding exporter digest does not match {exporter}"
+        )
+    for label, paths in CURRENT_BINDING_PATHS.items():
+        expected = {name: digest(path) for name, path in sorted(paths.items())}
+        if None not in expected.values() and binding.get(label) != expected:
+            errors.append(
+                f"benchmark-card.json: evidence binding {label} does not match {origin}"
+            )
 
 
 def _contained_regular_file(
@@ -354,25 +450,7 @@ def _validate_evidence_binding(
         value = binding.get(label)
         if not isinstance(value, str) or not SHA256_RE.fullmatch(value):
             errors.append(f"benchmark-card.json: evidence binding {label} is unusable")
-    exporter_path = Path(__file__).with_name("export.py")
-    if not exporter_path.is_file():
-        errors.append(
-            "benchmark-card.json: current exporter evidence file is unavailable"
-        )
-    else:
-        exporter_digest = _safe_sha256(
-            exporter_path,
-            label="export.py",
-            errors=errors,
-        )
-        if (
-            exporter_digest is not None
-            and binding.get("exporter_sha256") != exporter_digest
-        ):
-            errors.append(
-                "benchmark-card.json: evidence binding exporter digest does not "
-                "match the current exporter"
-            )
+    _validate_public_source(binding, errors)
 
     if source_results is not None:
         expected_source_digests: dict[str, str] = {}
@@ -459,29 +537,6 @@ def _validate_evidence_binding(
             errors.append(
                 "benchmark-card.json: evidence binding private case overlays do "
                 "not match the supplied private case bytes"
-            )
-
-    repo_root = Path(__file__).resolve().parent.parent
-    for label in ("current_public_corpus", "current_public_protocol"):
-        expected_current_digests: dict[str, str] = {}
-        for name in sorted(EXPECTED_BINDING_KEYS[label]):
-            path = repo_root / CURRENT_BINDING_PATHS[label][name]
-            if not path.is_file():
-                errors.append(
-                    "benchmark-card.json: current checkout is missing required "
-                    f"{label} file {name}"
-                )
-                continue
-            digest = _safe_sha256(path, label=name, errors=errors)
-            if digest is not None:
-                expected_current_digests[name] = digest
-        if (
-            len(expected_current_digests) == len(EXPECTED_BINDING_KEYS[label])
-            and binding.get(label) != expected_current_digests
-        ):
-            errors.append(
-                "benchmark-card.json: evidence binding "
-                f"{label} does not match the current checkout bytes"
             )
 
     for label in (

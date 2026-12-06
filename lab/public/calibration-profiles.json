@@ -51,6 +51,14 @@
       "score_orchestration.py": "430693d9a145ea9c64816e18864dec1d660b886d464c1032f85d5d12707b22d1",
       "score_orchestration_judge.py": "3c77fd77ee871b563d99a8a197675030f9f5913096e44cbd372fd2f2426cd0f5"
     },
+    "export_source": {
+      "commit": "ace95d9b8604e8033bcd59c01e39988633d9a78d",
+      "kind": "git-commit",
+      "rebound": {
+        "at": "2026-12-06",
+        "reason": "card exported 2026-07-17 before export_source existed; recorded hashes match this commit's bytes"
+      }
+    },
     "exporter_sha256": "36a4a8f3f30c4bad7e378f87795a51df8cb77e9e87add2ffa05cacc2952ea53a",
     "historical_as_run_corpus": "UNKNOWN",
     "historical_as_run_protocol": "UNKNOWN",
