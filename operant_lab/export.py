@@ -11,6 +11,12 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from verify_evaluation_split import (
+    BENCHMARK_CARD_BINDING,
+    EXPORT_LOCAL_CARD_BINDING,
+    SPLIT_FILE_BINDING_PATHS,
+)
+
 from .artifacts import (
     filter_unblocked_index_rows,
     receipt_scoring_block_reason,
@@ -27,6 +33,14 @@ from .inventory import (
 from .lineage import (
     lineage_checkpoint,
     validate_receipt_lineage,
+)
+from .public_contract import (
+    CURRENT_BINDING_PATHS,
+    EXPORTER_PATH,
+    git_export_digests,
+    git_export_file,
+    git_export_head,
+    require_durable_export_commit,
 )
 from .public_generation import (
     public_generation_lock,
@@ -189,27 +203,21 @@ def build_evidence_binding(
             source_results / "operant_orchestration_judge_opus_index.jsonl",
         ]
     )
-    current_public_corpus = _digest_inventory(
-        [
-            ROOT / "operant_cases.json",
-            ROOT / "operant_axis2_cases.json",
-            ROOT / "operant_axis3_cases.json",
-            ROOT / "operant_axis4_cases.json",
-            ROOT / "operant_templates.json",
-        ]
-    )
-    current_public_protocol = _digest_inventory(
-        [
-            ROOT / "score_operant.py",
-            ROOT / "score_orchestration.py",
-            ROOT / "score_orchestration_judge.py",
-            ROOT / "operant_lab" / "artifacts.py",
-            ROOT / "operant_lab" / "inventory.py",
-            ROOT / "operant_lab" / "lineage.py",
-            ROOT / "operant_lab" / "public_contract.py",
-            ROOT / "operant_lab" / "public_generation.py",
-        ]
-    )
+    commit = git_export_head(ROOT)
+    committed_digests = git_export_digests(ROOT, commit)
+    source_digests = {}
+    for path in committed_digests:
+        source = ROOT / path
+        if not source.is_file():
+            raise RuntimeError(f"cannot bind public export: required source file {path} is missing")
+        source_digests[path] = _sha256(source)
+    public_digests = {
+        label: {name: source_digests[path] for name, path in paths.items()}
+        for label, paths in CURRENT_BINDING_PATHS.items()
+    }
+    export_source: dict[str, Any] = {"commit": commit, "kind": "git-commit"}
+    if source_digests != committed_digests:
+        export_source["dirty"] = True
     private_case_overlays_root = (
         private_case_overlays_dir
         if private_case_overlays_dir is not None
@@ -228,8 +236,7 @@ def build_evidence_binding(
         {
             "source_indexes": source_indexes,
             "lab_receipts": lab_receipts,
-            "current_public_corpus": current_public_corpus,
-            "current_public_protocol": current_public_protocol,
+            **public_digests,
             "private_case_overlays": private_case_overlays,
             "receipt_lineage": receipt_lineage,
         },
@@ -243,11 +250,11 @@ def build_evidence_binding(
         "private_case_overlays": private_case_overlays,
         "receipt_lineage": receipt_lineage,
         "source_bundle_sha256": hashlib.sha256(combined).hexdigest(),
-        "current_public_corpus": current_public_corpus,
-        "current_public_protocol": current_public_protocol,
+        **public_digests,
         "historical_as_run_corpus": "UNKNOWN",
         "historical_as_run_protocol": "UNKNOWN",
-        "exporter_sha256": _sha256(Path(__file__)),
+        "exporter_sha256": source_digests[EXPORTER_PATH],
+        "export_source": export_source,
         "historical_o1_evidence_manifest_sha256": "UNKNOWN",
         "private_paths_exposed": False,
         "claim_boundary": PUBLIC_CLAIM_BOUNDARY,
@@ -1040,6 +1047,7 @@ def _export_public_artifacts_locked(
     source_results: Path,
     out_dir: Path,
     *,
+    durable_ref: str | None = None,
     lab_runs_dir: Path | None = None,
     lab_labels: set[str] | None = None,
     private_case_overlays_dir: Path | None = None,
@@ -1050,6 +1058,20 @@ def _export_public_artifacts_locked(
         lab_labels=lab_labels,
         private_case_overlays_dir=private_case_overlays_dir,
     )
+    source = evidence_binding["export_source"]
+    is_tracked_public_dir = out_dir.resolve() == (ROOT / "lab" / "public").resolve()
+    if is_tracked_public_dir:
+        if source.get("dirty"):
+            raise RuntimeError("commit hash-bound source changes before exporting to lab/public")
+        require_durable_export_commit(ROOT, source["commit"], durable_ref)
+    split_file_digests = {
+        path: (
+            _sha256(ROOT / path)
+            if source.get("dirty")
+            else hashlib.sha256(git_export_file(ROOT, source["commit"], path)).hexdigest()
+        )
+        for path in sorted(SPLIT_FILE_BINDING_PATHS)
+    }
     canonical_decision_rows = read_jsonl(source_results / "operant_index.jsonl")
     judge_rows = read_jsonl(source_results / "operant_orchestration_judge_index.jsonl")
     opus_judge_rows = read_jsonl(
@@ -1252,6 +1274,7 @@ def _export_public_artifacts_locked(
             encoding="utf-8"
         )
     )
+    split_registry.pop("rebound", None)
     registered_roles = split_registry["run_family_dispositions"]
     for path in (out_dir / "model-cards").glob("*.json"):
         registered_roles.setdefault(
@@ -1261,10 +1284,14 @@ def _export_public_artifacts_locked(
     split_registry["private_overlay_digests"] = evidence_binding[
         "private_case_overlays"
     ]
-    if out_dir.resolve() == (ROOT / "lab" / "public").resolve():
-        split_registry["evidence_bindings"][
-            "lab/public/benchmark-card.json"
-        ] = _sha256(out_dir / "benchmark-card.json")
+    split_registry["benchmark_card_binding"] = EXPORT_LOCAL_CARD_BINDING
+    split_registry["evidence_bindings"][BENCHMARK_CARD_BINDING] = _sha256(
+        out_dir / "benchmark-card.json"
+    )
+    if not is_tracked_public_dir:
+        # The tracked registry's corpus digests require a separate approved update.
+        split_registry["evidence_bindings"].update(evidence_binding["current_public_corpus"])
+    split_registry["evidence_bindings"].update(split_file_digests)
     write_json_atomic(out_dir / "evaluation-split-registry.json", split_registry)
     write_text_atomic(out_dir / "README.md", public_readme)
     write_text_atomic(out_dir / "methodology.md", methodology)
@@ -1290,6 +1317,7 @@ def export_public_artifacts(
     source_results: Path,
     out_dir: Path,
     *,
+    durable_ref: str | None = None,
     lab_runs_dir: Path | None = None,
     lab_labels: set[str] | None = None,
     private_case_overlays_dir: Path | None = None,
@@ -1299,6 +1327,7 @@ def export_public_artifacts(
         return _export_public_artifacts_locked(
             source_results,
             out_dir,
+            durable_ref=durable_ref,
             lab_runs_dir=lab_runs_dir,
             lab_labels=lab_labels,
             private_case_overlays_dir=private_case_overlays_dir,

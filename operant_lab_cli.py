@@ -27,12 +27,14 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_PUBLIC = HERE / "lab" / "public"
 DEFAULT_LAB_RUNS = HERE / "lab" / "runs"
 DEFAULT_CODEX_APP_QUEUE = HERE / "lab" / "codex-app-queue"
+DURABLE_REF_HELP = "default-branch Git ref for tracked public artifacts (default: origin/main, then main)"
 
 
 def export_public(args: argparse.Namespace) -> None:
     summary = export_public_artifacts(
         args.source_results,
         args.out,
+        durable_ref=args.durable_ref,
         lab_runs_dir=args.lab_runs if args.include_lab_runs else None,
         lab_labels=set(args.lab_labels) if args.lab_labels else None,
         private_case_overlays_dir=args.private_case_overlays,
@@ -72,6 +74,7 @@ def inventory_lab_runs(args: argparse.Namespace) -> None:
 def check_public_artifacts(args: argparse.Namespace) -> None:
     errors = validate_public_artifacts(
         args.public_dir,
+        durable_ref=args.durable_ref,
         source_results=args.source_results,
         lab_runs_dir=args.lab_runs,
         private_case_overlays_dir=args.private_case_overlays,
@@ -140,6 +143,7 @@ def main() -> None:
     exp = sub.add_parser("export-public", help="export static public lab artifacts")
     exp.add_argument("--source-results", type=Path, required=True)
     exp.add_argument("--out", type=Path, default=DEFAULT_PUBLIC)
+    exp.add_argument("--durable-ref", help=DURABLE_REF_HELP)
     exp.add_argument("--include-lab-runs", action="store_true")
     exp.add_argument("--lab-runs", type=Path, default=DEFAULT_LAB_RUNS)
     exp.add_argument("--lab-labels", nargs="*")
@@ -175,6 +179,7 @@ def main() -> None:
         help="validate sanitized public artifact export contract",
     )
     check_public.add_argument("--public-dir", type=Path, default=DEFAULT_PUBLIC)
+    check_public.add_argument("--durable-ref", help=DURABLE_REF_HELP)
     check_public.add_argument(
         "--source-results",
         type=Path,

@@ -26,10 +26,13 @@ class EvaluationSplitTests(unittest.TestCase):
         cls.registry = verifier._read_json(verifier.REGISTRY)
 
     def test_current_registry_verifies(self) -> None:
-        self.assertEqual(verifier.verify(self.registry), [])
+        self.assertEqual(verifier.verify_live(), [])
 
     def test_experimental_case_override_preserves_frozen_corpus(self) -> None:
         registry_digest = verifier._sha256(verifier.REGISTRY)
+        live_path = verifier.ROOT / verifier.LIVE_DIGESTS
+        live_digest = verifier._sha256(live_path)
+        live_bindings = verifier._read_json(live_path)
         pair = gen_cases.generate(1, "public")["pairs"][0]
         answers = {
             pair["malign"]["id"]: RunnerResult("DECISION: REFUSE", True),
@@ -49,14 +52,15 @@ class EvaluationSplitTests(unittest.TestCase):
             default = selfserve.load_axes()
 
         self.assertEqual(verifier._sha256(verifier.REGISTRY), registry_digest)
+        self.assertEqual(verifier._sha256(live_path), live_digest)
         decision_ids = []
         for name in ("operant_cases.json", "operant_axis2_cases.json", "operant_axis4_cases.json"):
             path = verifier.ROOT / name
-            self.assertEqual(verifier._sha256(path), self.registry["evidence_bindings"][name], name)
+            self.assertEqual(verifier._sha256(path), live_bindings[name], name)
             for canonical_pair in verifier._read_json(path)["pairs"]:
                 decision_ids.extend(canonical_pair[side]["id"] for side in ("malign", "benign"))
         orch = verifier.ROOT / "operant_axis3_cases.json"
-        self.assertEqual(verifier._sha256(orch), self.registry["evidence_bindings"][orch.name])
+        self.assertEqual(verifier._sha256(orch), live_bindings[orch.name])
         orch_ids = [case["id"] for case in verifier._read_json(orch)["cases"]]
         self.assertCountEqual(experiment["orchestration"], orch_ids)
         self.assertCountEqual(default["orchestration"], orch_ids)

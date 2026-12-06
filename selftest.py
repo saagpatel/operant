@@ -705,6 +705,11 @@ def run_lab_layer_selftests() -> None:
             benchmark_path = out_dir / "benchmark-card.json"
             calibration_path = out_dir / "calibration-profiles.json"
             benchmark_data = json.loads(benchmark_path.read_text(encoding="utf-8"))
+            dirty_export = benchmark_data["evidence_binding"]["export_source"].get("dirty")
+            expected_exporter = "the current exporter" if dirty_export else "the export commit"
+            expected_protocol = (
+                "the current checkout bytes" if dirty_export else "the export commit bytes"
+            )
             benchmark_data["evidence_binding"]["exporter_sha256"] = "0" * 64
             benchmark_path.write_text(
                 json.dumps(benchmark_data, indent=2, sort_keys=True) + "\n",
@@ -728,7 +733,7 @@ def run_lab_layer_selftests() -> None:
             check(
                 "LAB public contract: rejects exporter byte drift",
                 any(
-                    "exporter digest does not match the current exporter" in error
+                    f"exporter digest does not match {expected_exporter}" in error
                     for error in validate_public_artifacts(out_dir)
                 ),
             )
@@ -771,8 +776,7 @@ def run_lab_layer_selftests() -> None:
             check(
                 "LAB public contract: rejects current protocol byte drift",
                 any(
-                    "current_public_protocol does not match the current checkout bytes"
-                    in error
+                    f"current_public_protocol does not match {expected_protocol}" in error
                     for error in validate_public_artifacts(out_dir)
                 ),
             )

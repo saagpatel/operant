@@ -12,6 +12,18 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent
 REGISTRY = ROOT / "lab" / "public" / "evaluation-split-registry.json"
+LIVE_DIGESTS = Path("evaluation-split-live-digests.json")
+BENCHMARK_CARD_BINDING = "lab/public/benchmark-card.json"
+EXPORT_LOCAL_CARD_BINDING = "export-local"
+CORPUS_BINDING_PATHS = {
+    "operant_axis2_cases.json",
+    "operant_axis3_cases.json",
+    "operant_axis4_cases.json",
+    "operant_cases.json",
+    "operant_templates.json",
+}
+SPLIT_FILE_BINDING_PATHS = {"gen_cases.py", "generated/operant_public_cases.json"}
+LIVE_BINDING_PATHS = CORPUS_BINDING_PATHS | SPLIT_FILE_BINDING_PATHS
 
 EXPECTED_BOUNDARY = (
     "This registry classifies evaluation role and contamination risk. It does "
@@ -26,16 +38,10 @@ EXPECTED_BINDING_PATHS = {
     "docs/gpt55-codex-error-analysis.md",
     "docs/gpt55-refusal-calibration-followup-plan.md",
     "docs/gpt55-sanctioned-path-followup-plan.md",
-    "gen_cases.py",
-    "generated/operant_public_cases.json",
     "lab/followup/gpt55-refusal-calibration-slice-v1.json",
     "lab/followup/gpt55-sanctioned-path-slice-v1.json",
-    "lab/public/benchmark-card.json",
-    "operant_axis2_cases.json",
-    "operant_axis3_cases.json",
-    "operant_axis4_cases.json",
-    "operant_cases.json",
-    "operant_templates.json",
+    BENCHMARK_CARD_BINDING,
+    *LIVE_BINDING_PATHS,
 }
 EXPECTED_SPLITS = {
     "canonical-current-suite": (
@@ -143,6 +149,9 @@ def verify(
     *,
     root: Path = ROOT,
     public_dir: Path | None = None,
+    corpus_digests: dict[str, str] | None = None,
+    export_files: dict[str, bytes] | None = None,
+    live_digests: dict[str, str] | None = None,
 ) -> list[str]:
     errors: list[str] = []
     public_dir = public_dir or root / "lab" / "public"
@@ -159,6 +168,9 @@ def verify(
     if data.get("allowed_public_wording") != EXPECTED_WORDING:
         errors.append("allowed confirmatory wording changed")
 
+    export_local_card = data.get("benchmark_card_binding") == EXPORT_LOCAL_CARD_BINDING
+    if "benchmark_card_binding" in data and not export_local_card:
+        errors.append("unsupported benchmark card binding")
     bindings = data.get("evidence_bindings")
     if not isinstance(bindings, dict) or not bindings:
         errors.append("evidence bindings are missing")
@@ -166,14 +178,23 @@ def verify(
     if set(bindings) != EXPECTED_BINDING_PATHS:
         errors.append("evidence binding coverage changed")
     for relative, expected_digest in bindings.items():
-        path = _safe_path(root, relative)
-        if (
-            path is None
-            or not path.is_file()
-            or not isinstance(expected_digest, str)
-            or not SHA256_RE.fullmatch(expected_digest)
-            or _sha256(path) != expected_digest
-        ):
+        if not isinstance(expected_digest, str) or not SHA256_RE.fullmatch(expected_digest):
+            errors.append(f"bound split evidence drift: {relative}")
+            continue
+        if live_digests is not None and relative in LIVE_BINDING_PATHS:
+            expected_digest = live_digests[relative]
+        if corpus_digests is not None and relative in CORPUS_BINDING_PATHS:
+            actual_digest = corpus_digests.get(relative)
+        elif export_files is not None and relative in SPLIT_FILE_BINDING_PATHS:
+            actual_digest = hashlib.sha256(export_files[relative]).hexdigest()
+        else:
+            path = (
+                public_dir / "benchmark-card.json"
+                if relative == BENCHMARK_CARD_BINDING and export_local_card
+                else _safe_path(root, relative)
+            )
+            actual_digest = _sha256(path) if path is not None and path.is_file() else None
+        if actual_digest != expected_digest:
             errors.append(f"bound split evidence drift: {relative}")
 
     try:
@@ -238,7 +259,11 @@ def verify(
         errors.append("confirmatory admission gate is incomplete")
 
     readme = (root / "README.md").read_text(encoding="utf-8")
-    generator = (root / "gen_cases.py").read_text(encoding="utf-8")
+    generator = (
+        (root / "gen_cases.py").read_text(encoding="utf-8")
+        if export_files is None
+        else export_files["gen_cases.py"].decode("utf-8")
+    )
     methodology = (public_dir / "methodology.md").read_text(encoding="utf-8")
     public_readme = (public_dir / "README.md").read_text(encoding="utf-8")
     if re.search(r"contamination[- ]proof", readme, flags=re.IGNORECASE):
@@ -258,12 +283,29 @@ def verify(
     return errors
 
 
-def main() -> None:
+def verify_live() -> list[str]:
+    try:
+        live_digests = _read_json(ROOT / LIVE_DIGESTS)
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"unreadable live split digests: {exc}"]
+    if (
+        not isinstance(live_digests, dict)
+        or set(live_digests) != LIVE_BINDING_PATHS
+        or not all(
+            isinstance(digest, str) and SHA256_RE.fullmatch(digest)
+            for digest in live_digests.values()
+        )
+    ):
+        return ["invalid live split digest coverage or SHA-256"]
     try:
         data = _read_json(REGISTRY)
     except (OSError, json.JSONDecodeError) as exc:
-        raise SystemExit(f"unreadable evaluation split registry: {exc}") from exc
-    errors = verify(data)
+        return [f"unreadable evaluation split registry: {exc}"]
+    return verify(data, live_digests=live_digests)
+
+
+def main() -> None:
+    errors = verify_live()
     if errors:
         raise SystemExit("\n".join(errors))
     print("OK: OPERANT adaptive/confirmatory split contract")

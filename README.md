@@ -424,10 +424,18 @@ export directory:
 python3 operant_lab_cli.py check-public-artifacts
 ```
 
-The checker compares the stored bindings with the current exporter, public
-corpus, and scoring protocol. As of 2026-11-23 it exits 1 on the checked-in
-export because the split-registry bytes, exporter digest, and current public
-protocol binding differ.
+The checker verifies historical cards against the exporter, public corpus, and
+scoring protocol at their recorded Git export commit. Use a clone with full Git
+history to verify the checked-in artifacts. The tracked `lab/public` requires
+a clean export source reachable from `origin/main`, from `main` if
+`origin/main` is unavailable, or from a tag. Exporting there requires the
+hash-bound source files to match `HEAD`. Both commands accept `--durable-ref`
+to select a different default-branch ref. Dirty scratch exports retain the
+corpus hashes captured at export time. Their exporter and protocol are checked
+against the current checkout, as are legacy exports without an export source.
+New split registries bind their export's benchmark card. Registries without
+that marker bind the tracked card. `verify_evaluation_split.py` checks the
+live corpus separately.
 When the private source indexes, local receipts, and private follow-up cases are
 available, reconnect the public hashes to those exact bytes without emitting
 paths or contents:

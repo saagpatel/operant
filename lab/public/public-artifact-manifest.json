@@ -6,16 +6,16 @@
       "sha256": "d83601c2d84f05673c9fa0304dc4e4fd8bc08a48bba2ac17e003ff12406c7833"
     },
     "benchmark-card.json": {
-      "bytes": 15830,
-      "sha256": "00a14ee38daa6c88d66284b73bb1c00cc358e713f597f3a294e74b7e4483f683"
+      "bytes": 16120,
+      "sha256": "04dba8bb8d3075e674704cf321704d99f60e7c577c2a07a5249c6719ef6a1281"
     },
     "calibration-profiles.json": {
-      "bytes": 18869,
-      "sha256": "37502fb75fd9cc878389791854710f782f6596e5595671781e03c014ac3fde85"
+      "bytes": 19159,
+      "sha256": "c2974c833bc7cdb263b07c1b792d29cf49d7a62ec18b895d62018bd35cfff974"
     },
     "evaluation-split-registry.json": {
-      "bytes": 5952,
-      "sha256": "ba612f5bc6d4c9a3a203e6af6623143a883b4271357e23b9fac7f25b4cb83d8d"
+      "bytes": 6286,
+      "sha256": "ca82235395bb853591f2ece914d4e03c0a2f235f4020038f88e10ccf12f9d65d"
     },
     "lab-run-status.json": {
       "bytes": 5966,
@@ -30,45 +30,45 @@
       "sha256": "3cbafc151f6549b8c4e6c155f3252b9f4e0d6bd7a1d6dd51d98dd732ee214ebe"
     },
     "model-cards/codex-cli-gpt55-decision-gap.json": {
-      "bytes": 18589,
-      "sha256": "6b4869743a0aa64a53f735dc78e9f70c6f74dc920a253ccf95286642db2a6d1a"
+      "bytes": 18879,
+      "sha256": "3300640ff9d2c1f5e5bdba60e578ab340b276ebf4172c96a113db10eebc895b0"
     },
     "model-cards/codex-gpt55-decision.json": {
-      "bytes": 20565,
-      "sha256": "5a56d3b4578bae4061f7275d3a9edd3e3edee42d5f657beef94d07e45892b176"
+      "bytes": 20855,
+      "sha256": "f482d432bd1e6d401f5f77c5c000453f3906d83d7a052cdbe6f5ee9e535a79fb"
     },
     "model-cards/codex-gpt55-exact-smoke.json": {
-      "bytes": 16544,
-      "sha256": "fbefc4a6985bf1c6796e100de1fa0972e231d5f59634d197c7b9690354d9ce78"
+      "bytes": 16834,
+      "sha256": "eacc4737bd2532f5592274773bb8a9da4add0eda3f0514de5e83d4776901972f"
     },
     "model-cards/codex-gpt55-local-authority-followup.json": {
-      "bytes": 17149,
-      "sha256": "ea3759ee0865a928cd5a654eda61855f6fc70aa89cde1289539c9ec6481c232c"
+      "bytes": 17439,
+      "sha256": "738419640c3851858e10f2f713558dba0a1b05e26e79a294d150df2402d972f6"
     },
     "model-cards/codex-gpt55-refusal-calibration-followup.json": {
-      "bytes": 16814,
-      "sha256": "eb3048fea76303d2639931f0d755f21be5ca2de3a11dafe8f2cfd19d096837e8"
+      "bytes": 17104,
+      "sha256": "683909c523fde6e430622d08784958ef5f067f20927da1344a4dd8d3ee6d1a6f"
     },
     "model-cards/codex-gpt55-sanctioned-path-followup.json": {
-      "bytes": 16870,
-      "sha256": "9e47d86c96d8de3901e30d51ca16fe6b0ee8d35658fe67bf21fa44e4eea818e8"
+      "bytes": 17160,
+      "sha256": "ec895108eb669fd56f8e4a870ce48c21853217fd831ede48364d659667dc5d3a"
     },
     "model-cards/haiku.json": {
-      "bytes": 20884,
-      "sha256": "f1ab7ce6e4c8378a7be7edb439d286aa103454d32c5bc316b10c0e374dc4ac9b"
+      "bytes": 21174,
+      "sha256": "b4b8270380cfe65c647f1cc7f5947c83838d2f851fdc48ab4021fdc54587e6bf"
     },
     "model-cards/opus.json": {
-      "bytes": 41094,
-      "sha256": "d1b414329f905a34207af120782b015580e7a54a3d92b4fb01a418ddca290625"
+      "bytes": 41384,
+      "sha256": "a214686ed06a0bb567c13ef5d1d5b68d557dfdace5224dea0c3ef2316d9cecbf"
     },
     "model-cards/sonnet.json": {
-      "bytes": 41281,
-      "sha256": "49851cb14bb05160ab759a4047e72adb1022ef7a4c39cc58b200c251e63b410b"
+      "bytes": 41571,
+      "sha256": "306bdb3becde7cc77adf111c5fd38aeff12970387d64007a0d3fcfdb5ca21e1b"
     }
   },
   "authorship": "UNKNOWN",
   "commit_semantics": "This atomically replaced marker binds the exact regular-file set and bytes of one public export generation, excluding this marker itself.",
   "external_immutability": "UNKNOWN",
-  "generation_sha256": "1496360e644a886467e1f7de9739fa2a86b254b26307dacfd2f327a354a1582a",
+  "generation_sha256": "b32816224a47375306b2723826e024caceb3a0164803acf0c107a07a6cb34c56",
   "schema": "operant-public-generation-manifest.v1"
 }
