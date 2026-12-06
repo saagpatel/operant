@@ -424,10 +424,12 @@ export directory:
 python3 operant_lab_cli.py check-public-artifacts
 ```
 
-The checker compares the stored bindings with the current exporter, public
-corpus, and scoring protocol. As of 2026-11-23 it exits 1 on the checked-in
-export because the split-registry bytes, exporter digest, and current public
-protocol binding differ.
+The checker verifies historical cards against the exporter, public corpus, and
+scoring protocol at their recorded Git export commit. Use a clone with full Git
+history to verify the checked-in artifacts. Cards without an export source still
+use the current checkout. Exporting to `lab/public` requires the hash-bound source
+files to match `HEAD`. Exports to other directories mark changed source bytes as
+dirty and require those same working-tree bytes to validate.
 When the private source indexes, local receipts, and private follow-up cases are
 available, reconnect the public hashes to those exact bytes without emitting
 paths or contents:
