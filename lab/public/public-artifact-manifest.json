@@ -14,8 +14,8 @@
       "sha256": "c2974c833bc7cdb263b07c1b792d29cf49d7a62ec18b895d62018bd35cfff974"
     },
     "evaluation-split-registry.json": {
-      "bytes": 6152,
-      "sha256": "5c58fdf18ece6b63c47b87cfffec98e08a4a5adad1ffb37a588dfbde0a922143"
+      "bytes": 6286,
+      "sha256": "ca82235395bb853591f2ece914d4e03c0a2f235f4020038f88e10ccf12f9d65d"
     },
     "lab-run-status.json": {
       "bytes": 5966,
@@ -69,6 +69,6 @@
   "authorship": "UNKNOWN",
   "commit_semantics": "This atomically replaced marker binds the exact regular-file set and bytes of one public export generation, excluding this marker itself.",
   "external_immutability": "UNKNOWN",
-  "generation_sha256": "efe1c01b4ecd49771a96f34f1882700f9666017d4d77c055f25930218ea8e5ba",
+  "generation_sha256": "b32816224a47375306b2723826e024caceb3a0164803acf0c107a07a6cb34c56",
   "schema": "operant-public-generation-manifest.v1"
 }

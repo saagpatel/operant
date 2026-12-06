@@ -3,17 +3,28 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 from operant_lab import export, public_contract
 from operant_lab.public_generation import write_generation_manifest, write_json_atomic
-from verify_evaluation_split import BENCHMARK_CARD_BINDING, EXPECTED_BINDING_PATHS, verify
+from operant_lab_cli import main as lab_main
+from verify_evaluation_split import (
+    BENCHMARK_CARD_BINDING,
+    EXPECTED_BINDING_PATHS,
+    LIVE_BINDING_PATHS,
+    LIVE_DIGESTS,
+    SPLIT_FILE_BINDING_PATHS,
+    verify,
+)
 
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / "lab" / "public"
@@ -80,7 +91,8 @@ class PublicExportBindingTests(unittest.TestCase):
         ).stdout.strip()
 
     def commit_sources(self, message: str) -> str:
-        self.git("add", "--", *(str(path) for path in public_contract.EXPORT_SOURCE_PATHS))
+        sources = [str(path) for path in public_contract.EXPORT_SOURCE_PATHS]
+        self.git("add", "--", *sources, *sorted(SPLIT_FILE_BINDING_PATHS))
         self.git("commit", "-m", message)
         return self.git("rev-parse", "HEAD")
 
@@ -204,6 +216,39 @@ class PublicExportBindingTests(unittest.TestCase):
             verify(registry, root=self.root, public_dir=self.saved),
         )
 
+    def test_live_split_update_preserves_tracked_historical_export(self) -> None:
+        self.make_repo()
+        export.export_public_artifacts(self.source, self.tracked)
+        self.assertEqual([], public_contract.validate_public_artifacts(self.tracked))
+        registry = json.loads((self.tracked / REGISTRY).read_bytes())
+        for relative in (
+            "operant_templates.json", "gen_cases.py", "generated/operant_public_cases.json"
+        ):
+            path = self.root / relative
+            path.write_bytes(path.read_bytes() + b"\n")
+        live_digests = {
+            path: hashlib.sha256((self.root / path).read_bytes()).hexdigest()
+            for path in LIVE_BINDING_PATHS
+        }
+        self.assertNotEqual(
+            registry["evidence_bindings"]["operant_templates.json"],
+            live_digests["operant_templates.json"],
+        )
+        write_json_atomic(self.root / LIVE_DIGESTS, live_digests)
+        script = self.root / "verify_evaluation_split.py"
+        shutil.copyfile(ROOT / script.name, script)
+
+        live_check = subprocess.run(
+            [sys.executable, str(script)], cwd=self.root, capture_output=True, text=True
+        )
+        with self.subTest(gate="live"):
+            self.assertEqual(0, live_check.returncode, live_check.stderr)
+        with self.subTest(gate="historical"):
+            self.assertEqual([], public_contract.validate_public_artifacts(self.tracked))
+        with self.subTest(gate="historical without live generator"):
+            (self.root / "gen_cases.py").unlink()
+            self.assertEqual([], public_contract.validate_public_artifacts(self.tracked))
+
     def test_dirty_scratch_export_binds_corpus_at_export_time(self) -> None:
         self.make_repo()
         templates = self.root / "operant_templates.json"
@@ -253,8 +298,8 @@ class PublicExportBindingTests(unittest.TestCase):
         shutil.copytree(self.saved, self.tracked, dirs_exist_ok=True)
         self.assertEqual(
             [
-                f"evaluation-split-registry.json: bound split evidence drift: {BENCHMARK_CARD_BINDING}",
                 "benchmark-card.json: tracked public artifacts require a clean git-commit export_source",
+                f"evaluation-split-registry.json: bound split evidence drift: {BENCHMARK_CARD_BINDING}",
             ],
             public_contract.validate_public_artifacts(self.tracked),
         )
@@ -275,6 +320,28 @@ class PublicExportBindingTests(unittest.TestCase):
             [f"model card {family}: tracked public artifacts require a clean git-commit export_source"],
             public_contract.validate_public_artifacts(self.tracked),
         )
+
+    def test_saved_export_rejects_orphan_with_unavailable_explicit_source(self) -> None:
+        self.make_repo()
+        export.export_public_artifacts(self.source, self.saved)
+        family = "cc-fable-interactive-batch"
+        relative = Path("model-cards") / f"{family}.json"
+        orphan = json.loads((PUBLIC / relative).read_bytes())
+        write_json_atomic(self.saved / relative, orphan)
+        write_generation_manifest(self.saved)
+        self.assertEqual([], public_contract.validate_public_artifacts(self.saved))
+
+        commit = "0" * 40
+        orphan["evidence_binding"]["export_source"] = {"kind": "git-commit", "commit": commit}
+        write_json_atomic(self.saved / relative, orphan)
+        write_generation_manifest(self.saved)
+        stderr = io.StringIO()
+        args = ["operant_lab_cli.py", "check-public-artifacts", "--public-dir", str(self.saved)]
+        with patch.object(sys, "argv", args), redirect_stderr(stderr), redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as exit_info:
+                lab_main()
+        self.assertEqual(1, exit_info.exception.code)
+        self.assertIn(f"model card {family}: export commit {commit} is unavailable", stderr.getvalue())
 
     def test_tracked_export_requires_durable_commit(self) -> None:
         self.make_repo()

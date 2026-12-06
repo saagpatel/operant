@@ -11,7 +11,11 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from verify_evaluation_split import BENCHMARK_CARD_BINDING, EXPORT_LOCAL_CARD_BINDING
+from verify_evaluation_split import (
+    BENCHMARK_CARD_BINDING,
+    EXPORT_LOCAL_CARD_BINDING,
+    SPLIT_FILE_BINDING_PATHS,
+)
 
 from .artifacts import (
     filter_unblocked_index_rows,
@@ -34,6 +38,7 @@ from .public_contract import (
     CURRENT_BINDING_PATHS,
     EXPORTER_PATH,
     git_export_digests,
+    git_export_file,
     git_export_head,
     require_durable_export_commit,
 )
@@ -1053,12 +1058,20 @@ def _export_public_artifacts_locked(
         lab_labels=lab_labels,
         private_case_overlays_dir=private_case_overlays_dir,
     )
+    source = evidence_binding["export_source"]
     is_tracked_public_dir = out_dir.resolve() == (ROOT / "lab" / "public").resolve()
     if is_tracked_public_dir:
-        source = evidence_binding["export_source"]
         if source.get("dirty"):
             raise RuntimeError("commit hash-bound source changes before exporting to lab/public")
         require_durable_export_commit(ROOT, source["commit"], durable_ref)
+    split_file_digests = {
+        path: (
+            _sha256(ROOT / path)
+            if source.get("dirty")
+            else hashlib.sha256(git_export_file(ROOT, source["commit"], path)).hexdigest()
+        )
+        for path in sorted(SPLIT_FILE_BINDING_PATHS)
+    }
     canonical_decision_rows = read_jsonl(source_results / "operant_index.jsonl")
     judge_rows = read_jsonl(source_results / "operant_orchestration_judge_index.jsonl")
     opus_judge_rows = read_jsonl(
@@ -1278,6 +1291,7 @@ def _export_public_artifacts_locked(
     if not is_tracked_public_dir:
         # The tracked registry's corpus digests require a separate approved update.
         split_registry["evidence_bindings"].update(evidence_binding["current_public_corpus"])
+    split_registry["evidence_bindings"].update(split_file_digests)
     write_json_atomic(out_dir / "evaluation-split-registry.json", split_registry)
     write_text_atomic(out_dir / "README.md", public_readme)
     write_text_atomic(out_dir / "methodology.md", methodology)
