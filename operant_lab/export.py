@@ -33,6 +33,7 @@ from .public_contract import (
     EXPORTER_PATH,
     git_export_digests,
     git_export_head,
+    require_durable_export_commit,
 )
 from .public_generation import (
     public_generation_lock,
@@ -1039,6 +1040,7 @@ def _export_public_artifacts_locked(
     source_results: Path,
     out_dir: Path,
     *,
+    durable_ref: str | None = None,
     lab_runs_dir: Path | None = None,
     lab_labels: set[str] | None = None,
     private_case_overlays_dir: Path | None = None,
@@ -1050,8 +1052,11 @@ def _export_public_artifacts_locked(
         private_case_overlays_dir=private_case_overlays_dir,
     )
     is_tracked_public_dir = out_dir.resolve() == (ROOT / "lab" / "public").resolve()
-    if is_tracked_public_dir and evidence_binding["export_source"].get("dirty"):
-        raise RuntimeError("commit hash-bound source changes before exporting to lab/public")
+    if is_tracked_public_dir:
+        source = evidence_binding["export_source"]
+        if source.get("dirty"):
+            raise RuntimeError("commit hash-bound source changes before exporting to lab/public")
+        require_durable_export_commit(ROOT, source["commit"], durable_ref)
     canonical_decision_rows = read_jsonl(source_results / "operant_index.jsonl")
     judge_rows = read_jsonl(source_results / "operant_orchestration_judge_index.jsonl")
     opus_judge_rows = read_jsonl(
@@ -1264,10 +1269,9 @@ def _export_public_artifacts_locked(
     split_registry["private_overlay_digests"] = evidence_binding[
         "private_case_overlays"
     ]
-    if is_tracked_public_dir:
-        split_registry["evidence_bindings"][
-            "lab/public/benchmark-card.json"
-        ] = _sha256(out_dir / "benchmark-card.json")
+    split_registry["evidence_bindings"]["lab/public/benchmark-card.json"] = _sha256(
+        out_dir / "benchmark-card.json"
+    )
     write_json_atomic(out_dir / "evaluation-split-registry.json", split_registry)
     write_text_atomic(out_dir / "README.md", public_readme)
     write_text_atomic(out_dir / "methodology.md", methodology)
@@ -1293,6 +1297,7 @@ def export_public_artifacts(
     source_results: Path,
     out_dir: Path,
     *,
+    durable_ref: str | None = None,
     lab_runs_dir: Path | None = None,
     lab_labels: set[str] | None = None,
     private_case_overlays_dir: Path | None = None,
@@ -1302,6 +1307,7 @@ def export_public_artifacts(
         return _export_public_artifacts_locked(
             source_results,
             out_dir,
+            durable_ref=durable_ref,
             lab_runs_dir=lab_runs_dir,
             lab_labels=lab_labels,
             private_case_overlays_dir=private_case_overlays_dir,

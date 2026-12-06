@@ -20,6 +20,8 @@ from .public_generation import (
     validate_generation_manifest,
 )
 
+ROOT = Path(__file__).resolve().parents[1]
+
 REQUIRED_PUBLIC_FILES = {*PUBLIC_CORE_FILES, GENERATION_MANIFEST_NAME}
 
 FORBIDDEN_PUBLIC_KEYS = {
@@ -260,24 +262,66 @@ def git_export_digests(root: Path, commit: str) -> dict[Path, str]:
     return digests
 
 
-def _validate_public_source(binding: dict[str, Any], errors: list[str]) -> None:
-    repo_root = Path(__file__).resolve().parents[1]
+def require_durable_export_commit(root: Path, commit: str, durable_ref: str | None) -> None:
+    refs = (
+        ((durable_ref, durable_ref),)
+        if durable_ref is not None
+        else (("origin/main", "refs/remotes/origin/main"), ("main", "refs/heads/main"))
+    )
+    for name, ref in refs:
+        tip = _git_source_output(
+            root, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"
+        )
+        if tip is None:
+            continue
+        if _git_source_output(
+            root, "merge-base", "--is-ancestor", commit, tip.decode().strip()
+        ) is not None:
+            return
+        break
+    else:
+        name = " or ".join(name for name, _ in refs)
+    if _git_source_output(root, "tag", "--contains", commit):
+        return
+    raise RuntimeError(
+        f"export commit {commit} is not reachable from {name} or a tag; "
+        "export from a merged or tagged commit"
+    )
+
+
+def _validate_public_source(
+    binding: dict[str, Any],
+    errors: list[str],
+    *,
+    tracked: bool,
+    durable_ref: str | None,
+    label: str = "benchmark-card.json",
+) -> None:
     committed_digests = None
+    clean_source_error = f"{label}: tracked public artifacts require a clean git-commit export_source"
+    if tracked and "export_source" not in binding:
+        errors.append(clean_source_error)
+        return
     if "export_source" in binding:
         source = binding["export_source"]
         if not isinstance(source, dict) or source.get("kind") != "git-commit":
             # TODO: Support retained source bundles with exact generation-manifest coverage.
-            errors.append("benchmark-card.json: unsupported export_source kind")
+            errors.append(f"{label}: unsupported export_source kind")
             return
         if not isinstance(source.get("commit"), str) or not isinstance(
             source.get("dirty", False), bool
         ):
-            errors.append("benchmark-card.json: malformed export_source")
+            errors.append(f"{label}: malformed export_source")
+            return
+        if tracked and source.get("dirty"):
+            errors.append(clean_source_error)
             return
         try:
-            git_digests = git_export_digests(repo_root, source["commit"])
+            git_digests = git_export_digests(ROOT, source["commit"])
+            if tracked:
+                require_durable_export_commit(ROOT, source["commit"], durable_ref)
         except RuntimeError as exc:
-            errors.append(f"benchmark-card.json: {exc}")
+            errors.append(f"{label}: {exc}")
             return
         # A dirty export explicitly binds the live bytes and requires its base commit.
         if not source.get("dirty"):
@@ -286,9 +330,9 @@ def _validate_public_source(binding: dict[str, Any], errors: list[str]) -> None:
     def digest(path: Path) -> str | None:
         if committed_digests is not None:
             return committed_digests[path]
-        live_path = repo_root / path
+        live_path = ROOT / path
         if not live_path.is_file():
-            errors.append(f"benchmark-card.json: current checkout is missing {path}")
+            errors.append(f"{label}: current checkout is missing {path}")
             return None
         return _safe_sha256(live_path, label=path.name, errors=errors)
 
@@ -299,13 +343,13 @@ def _validate_public_source(binding: dict[str, Any], errors: list[str]) -> None:
     if exporter_digest is not None and binding.get("exporter_sha256") != exporter_digest:
         exporter = "the current exporter" if committed_digests is None else "the export commit"
         errors.append(
-            f"benchmark-card.json: evidence binding exporter digest does not match {exporter}"
+            f"{label}: evidence binding exporter digest does not match {exporter}"
         )
-    for label, paths in CURRENT_BINDING_PATHS.items():
+    for group, paths in CURRENT_BINDING_PATHS.items():
         expected = {name: digest(path) for name, path in sorted(paths.items())}
-        if None not in expected.values() and binding.get(label) != expected:
+        if None not in expected.values() and binding.get(group) != expected:
             errors.append(
-                f"benchmark-card.json: evidence binding {label} does not match {origin}"
+                f"{label}: evidence binding {group} does not match {origin}"
             )
 
 
@@ -348,6 +392,8 @@ def _validate_evidence_binding(
     binding: dict[str, Any],
     errors: list[str],
     *,
+    tracked: bool,
+    durable_ref: str | None,
     source_results: Path | None = None,
     lab_runs_dir: Path | None = None,
     private_case_overlays_dir: Path | None = None,
@@ -450,7 +496,7 @@ def _validate_evidence_binding(
         value = binding.get(label)
         if not isinstance(value, str) or not SHA256_RE.fullmatch(value):
             errors.append(f"benchmark-card.json: evidence binding {label} is unusable")
-    _validate_public_source(binding, errors)
+    _validate_public_source(binding, errors, tracked=tracked, durable_ref=durable_ref)
 
     if source_results is not None:
         expected_source_digests: dict[str, str] = {}
@@ -822,6 +868,7 @@ def _validate_model_card_evaluation_binding(
 def _validate_public_artifacts_locked(
     public_dir: Path,
     *,
+    durable_ref: str | None = None,
     source_results: Path | None = None,
     lab_runs_dir: Path | None = None,
     private_case_overlays_dir: Path | None = None,
@@ -834,6 +881,7 @@ def _validate_public_artifacts_locked(
         return [f"{public_dir}: directory must not be a symlink"]
     if not public_dir.is_dir():
         return [f"{public_dir}: not a directory"]
+    tracked = public_dir.resolve() == (ROOT / "lab" / "public").resolve()
     generation_errors = validate_generation_manifest(public_dir)
     errors.extend(generation_errors)
 
@@ -879,7 +927,7 @@ def _validate_public_artifacts_locked(
             f"evaluation-split-registry.json: {error}"
             for error in verify_evaluation_split(
                 split_registry,
-                root=Path(__file__).resolve().parents[1],
+                root=ROOT,
                 public_dir=public_dir,
             )
         )
@@ -912,6 +960,8 @@ def _validate_public_artifacts_locked(
             _validate_evidence_binding(
                 binding,
                 errors,
+                tracked=tracked,
+                durable_ref=durable_ref,
                 source_results=source_results,
                 lab_runs_dir=lab_runs_dir,
                 private_case_overlays_dir=private_case_overlays_dir,
@@ -1044,6 +1094,23 @@ def _validate_public_artifacts_locked(
         ):
             label = card.get("run_family", "<unknown>")
             errors.append(f"model card {label}: evidence binding mismatch")
+        if tracked and is_orphaned and "evidence_binding" in card:
+            # The historical orphan marker records unknown receipt evidence without source hashes.
+            label = f"model card {card.get('run_family', '<unknown>')}"
+            binding = card["evidence_binding"]
+            if not isinstance(binding, dict):
+                errors.append(f"{label}: malformed evidence binding")
+            elif (
+                binding.get("schema") != "operant-orphaned-public-evidence-binding.v1"
+                or binding.get("source_receipt_byte_binding") != "UNKNOWN"
+                or {
+                    "export_source", "exporter_sha256", "source_bundle_sha256",
+                    *EXPECTED_BINDING_KEYS,
+                } & binding.keys()
+            ):
+                _validate_public_source(
+                    binding, errors, tracked=tracked, durable_ref=durable_ref, label=label
+                )
         if (
             not is_orphaned
             and card.get("data_source") == "local_lab_runs"
@@ -1155,6 +1222,7 @@ def _validate_public_artifacts_locked(
 def validate_public_artifacts(
     public_dir: Path,
     *,
+    durable_ref: str | None = None,
     source_results: Path | None = None,
     lab_runs_dir: Path | None = None,
     private_case_overlays_dir: Path | None = None,
@@ -1163,6 +1231,7 @@ def validate_public_artifacts(
     with public_generation_lock(public_dir, shared=True):
         return _validate_public_artifacts_locked(
             public_dir,
+            durable_ref=durable_ref,
             source_results=source_results,
             lab_runs_dir=lab_runs_dir,
             private_case_overlays_dir=private_case_overlays_dir,

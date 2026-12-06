@@ -12,6 +12,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent
 REGISTRY = ROOT / "lab" / "public" / "evaluation-split-registry.json"
+BENCHMARK_CARD_BINDING = "lab/public/benchmark-card.json"
 
 EXPECTED_BOUNDARY = (
     "This registry classifies evaluation role and contamination risk. It does "
@@ -30,7 +31,7 @@ EXPECTED_BINDING_PATHS = {
     "generated/operant_public_cases.json",
     "lab/followup/gpt55-refusal-calibration-slice-v1.json",
     "lab/followup/gpt55-sanctioned-path-slice-v1.json",
-    "lab/public/benchmark-card.json",
+    BENCHMARK_CARD_BINDING,
     "operant_axis2_cases.json",
     "operant_axis3_cases.json",
     "operant_axis4_cases.json",
@@ -166,7 +167,11 @@ def verify(
     if set(bindings) != EXPECTED_BINDING_PATHS:
         errors.append("evidence binding coverage changed")
     for relative, expected_digest in bindings.items():
-        path = _safe_path(root, relative)
+        path = (
+            public_dir / "benchmark-card.json"
+            if relative == BENCHMARK_CARD_BINDING
+            else _safe_path(root, relative)
+        )
         if (
             path is None
             or not path.is_file()

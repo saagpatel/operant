@@ -189,6 +189,7 @@ class PublicGenerationTests(unittest.TestCase):
             source_results: Path,
             out_dir: Path,
             *,
+            durable_ref: str | None,
             lab_runs_dir: Path | None,
             lab_labels: set[str] | None,
             private_case_overlays_dir: Path | None,

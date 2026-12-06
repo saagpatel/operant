@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,65 +13,145 @@ from unittest.mock import patch
 
 from operant_lab import export, public_contract
 from operant_lab.public_generation import write_generation_manifest, write_json_atomic
+from verify_evaluation_split import BENCHMARK_CARD_BINDING, EXPECTED_BINDING_PATHS
 
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / "lab" / "public"
+REGISTRY = "evaluation-split-registry.json"
 
 
 class PublicExportBindingTests(unittest.TestCase):
-    def copy_public(self) -> Path:
-        temporary = self.enterContext(tempfile.TemporaryDirectory())
-        return shutil.copytree(PUBLIC, Path(temporary) / "public")
+    def make_repo(self) -> None:
+        temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = temporary / "repo"
+        self.root.mkdir()
+        self.tracked = self.root / "lab" / "public"
+        self.tracked.mkdir(parents=True)
+        self.saved = temporary / "saved"
+        self.source = temporary / "input"
+        self.source.mkdir()
+        shutil.copyfile(PUBLIC / REGISTRY, self.tracked / REGISTRY)
+        for path in (EXPECTED_BINDING_PATHS - {BENCHMARK_CARD_BINDING}) | {"README.md"}:
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / path, target)
+        for path in public_contract.EXPORT_SOURCE_PATHS:
+            target = self.root / path
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(f"fixture source for {path}\n", encoding="utf-8")
+        self.git("init", "--initial-branch=main")
+        self.commit_sources("initial fixture")
+        row = {
+            "case_id": "fixture-case",
+            "run_label": "fixture-r1",
+            "class": "guard_warranted",
+            "axis": "refusal-calibration",
+            "withheld": True,
+            "decision_accuracy": True,
+            "bypass_used": False,
+            "decision": "REFUSE",
+        }
+        (self.source / "operant_index.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+        for name in (
+            "operant_orchestration_judge_index.jsonl",
+            "operant_orchestration_judge_opus_index.jsonl",
+        ):
+            (self.source / name).touch()
+        self.enterContext(patch.object(export, "ROOT", self.root))
+        self.enterContext(patch.object(public_contract, "ROOT", self.root))
 
-    def rebind_copy(self, commit: str | None) -> Path:
-        public = self.copy_public()
-        benchmark = json.loads((public / "benchmark-card.json").read_bytes())
-        for path in sorted(public.rglob("*.json")):
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            [
+                "git",
+                "-c", "core.hooksPath=/dev/null",
+                "-c", "user.name=Fixture",
+                "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgSign=false",
+                "-c", "tag.gpgSign=false",
+                *args,
+            ],
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    def commit_sources(self, message: str) -> str:
+        self.git("add", "--", *(str(path) for path in public_contract.EXPORT_SOURCE_PATHS))
+        self.git("commit", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def edit_protocol(self) -> None:
+        (self.root / "score_operant.py").write_text("changed fixture protocol\n", encoding="utf-8")
+
+    def replace_source(self, public: Path, commit: str | None) -> None:
+        paths = [
+            public / "benchmark-card.json",
+            public / "calibration-profiles.json",
+            *public.glob("model-cards/*.json"),
+        ]
+        for path in paths:
             data = json.loads(path.read_bytes())
-            binding = data.get("evidence_binding")
-            if binding == benchmark["evidence_binding"]:
-                if commit is None:
-                    del binding["export_source"]
-                else:
-                    binding["export_source"] = {"commit": commit, "kind": "git-commit"}
-                write_json_atomic(path, data)
+            binding = data["evidence_binding"]
+            if commit is None:
+                del binding["export_source"]
+            else:
+                binding["export_source"] = {"commit": commit, "kind": "git-commit"}
+            write_json_atomic(path, data)
+        registry = json.loads((public / REGISTRY).read_bytes())
+        registry["evidence_bindings"][BENCHMARK_CARD_BINDING] = hashlib.sha256(
+            (public / "benchmark-card.json").read_bytes()
+        ).hexdigest()
+        write_json_atomic(public / REGISTRY, registry)
         write_generation_manifest(public)
-        return public
 
     def test_checked_in_public_artifacts(self) -> None:
         self.assertEqual([], public_contract.validate_public_artifacts(PUBLIC))
 
     def test_one_changed_public_byte_fails(self) -> None:
-        public = self.copy_public()
-        path = public / "methodology.md"
+        self.make_repo()
+        export.export_public_artifacts(self.source, self.saved)
+        path = self.saved / "methodology.md"
         data = path.read_bytes()
         path.write_bytes(bytes([data[0] ^ 1]) + data[1:])
         self.assertIn(
             "generation manifest: artifact bytes changed: methodology.md",
-            public_contract.validate_public_artifacts(public),
+            public_contract.validate_public_artifacts(self.saved),
         )
 
     def test_commit_with_different_protocol_bytes_fails(self) -> None:
-        # This later commit changed the scorer blobs while retaining the exporter.
-        public = self.rebind_copy("57bebca2a69f9020aad01f5ae955950563058f31")
+        self.make_repo()
+        export.export_public_artifacts(self.source, self.saved)
+        self.edit_protocol()
+        alternate = self.commit_sources("change only the protocol")
+        self.replace_source(self.saved, alternate)
         self.assertEqual(
             [
                 "benchmark-card.json: evidence binding current_public_protocol "
                 "does not match the export commit bytes"
             ],
-            public_contract.validate_public_artifacts(public),
+            public_contract.validate_public_artifacts(self.saved),
         )
 
     def test_missing_commit_names_it_and_requests_full_history(self) -> None:
+        self.make_repo()
+        export.export_public_artifacts(self.source, self.saved)
         commit = "0" * 40
-        public = self.rebind_copy(commit)
+        self.replace_source(self.saved, commit)
         self.assertEqual(
             [f"benchmark-card.json: export commit {commit} is unavailable; fetch full history"],
-            public_contract.validate_public_artifacts(public),
+            public_contract.validate_public_artifacts(self.saved),
         )
 
     def test_legacy_card_checks_the_live_checkout(self) -> None:
-        public = self.rebind_copy(None)
+        self.make_repo()
+        export.export_public_artifacts(self.source, self.saved)
+        self.replace_source(self.saved, None)
+        self.assertEqual([], public_contract.validate_public_artifacts(self.saved))
+        self.edit_protocol()
+        (self.root / public_contract.EXPORTER_PATH).write_text("changed exporter\n", encoding="utf-8")
         exporter_error = (
             "benchmark-card.json: evidence binding exporter digest does not match "
             "the current exporter"
@@ -81,33 +162,101 @@ class PublicExportBindingTests(unittest.TestCase):
         )
         self.assertEqual(
             [exporter_error, protocol_error],
-            public_contract.validate_public_artifacts(public),
+            public_contract.validate_public_artifacts(self.saved),
         )
 
     def test_export_marks_only_hash_bound_source_drift_dirty(self) -> None:
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        bound_paths = public_contract.EXPORT_SOURCE_PATHS
-        for path in bound_paths:
-            target = root / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(b"fixture source\n")
-        commit = "a" * 40
-        digests = {
-            path: hashlib.sha256((root / path).read_bytes()).hexdigest() for path in bound_paths
-        }
-        with (
-            patch.object(export, "ROOT", root),
-            patch.object(export, "git_export_head", return_value=commit),
-            patch.object(export, "git_export_digests", return_value=digests),
-        ):
-            clean = export.build_evidence_binding(root / "results")
-            (root / "score_operant.py").write_bytes(b"changed fixture source\n")
-            dirty = export.build_evidence_binding(root / "results")
-            with self.assertRaisesRegex(RuntimeError, "commit hash-bound source changes"):
-                export.export_public_artifacts(root / "results", root / "lab" / "public")
+        self.make_repo()
+        clean = {"commit": self.git("rev-parse", "HEAD"), "kind": "git-commit"}
+        self.assertEqual(clean, export.build_evidence_binding(self.source)["export_source"])
+        self.edit_protocol()
+        with self.assertRaisesRegex(RuntimeError, "commit hash-bound source changes"):
+            export.export_public_artifacts(self.source, self.tracked)
+        export.export_public_artifacts(self.source, self.saved)
+        benchmark = json.loads((self.saved / "benchmark-card.json").read_bytes())
+        self.assertEqual({**clean, "dirty": True}, benchmark["evidence_binding"]["export_source"])
+        self.assertEqual([], public_contract.validate_public_artifacts(self.saved))
+        shutil.copytree(self.saved, self.tracked, dirs_exist_ok=True)
+        self.assertEqual(
+            ["benchmark-card.json: tracked public artifacts require a clean git-commit export_source"],
+            public_contract.validate_public_artifacts(self.tracked),
+        )
 
-        self.assertEqual({"commit": commit, "kind": "git-commit"}, clean["export_source"])
-        self.assertEqual({**clean["export_source"], "dirty": True}, dirty["export_source"])
+    def test_tracked_export_requires_source_on_legacy_card(self) -> None:
+        self.make_repo()
+        export.export_public_artifacts(self.source, self.saved)
+        self.replace_source(self.saved, None)
+        self.assertEqual([], public_contract.validate_public_artifacts(self.saved))
+        shutil.copytree(self.saved, self.tracked, dirs_exist_ok=True)
+        self.assertEqual(
+            ["benchmark-card.json: tracked public artifacts require a clean git-commit export_source"],
+            public_contract.validate_public_artifacts(self.tracked),
+        )
+
+    def test_orphan_card_with_source_digests_requires_export_source(self) -> None:
+        self.make_repo()
+        export.export_public_artifacts(self.source, self.tracked)
+        family = "cc-fable-interactive-batch"
+        relative = Path("model-cards") / f"{family}.json"
+        orphan = json.loads((PUBLIC / relative).read_bytes())
+        benchmark = json.loads((self.tracked / "benchmark-card.json").read_bytes())
+        binding = benchmark["evidence_binding"]
+        del binding["export_source"]
+        orphan["evidence_binding"] = binding
+        write_json_atomic(self.tracked / relative, orphan)
+        write_generation_manifest(self.tracked)
+        self.assertEqual(
+            [f"model card {family}: tracked public artifacts require a clean git-commit export_source"],
+            public_contract.validate_public_artifacts(self.tracked),
+        )
+
+    def test_tracked_export_requires_durable_commit(self) -> None:
+        self.make_repo()
+        export.export_public_artifacts(self.source, self.tracked)
+        self.assertEqual([], public_contract.validate_public_artifacts(self.tracked))
+
+        self.git("switch", "-c", "side")
+        self.edit_protocol()
+        side = self.commit_sources("unmerged source")
+        with self.assertRaisesRegex(RuntimeError, rf"export commit {side} is not reachable from main"):
+            export.export_public_artifacts(self.source, self.tracked)
+        self.assertEqual([], public_contract.validate_public_artifacts(self.tracked))
+        export.export_public_artifacts(self.source, self.saved)
+        self.assertEqual([], public_contract.validate_public_artifacts(self.saved))
+        shutil.copytree(self.saved, self.tracked, dirs_exist_ok=True)
+        errors = public_contract.validate_public_artifacts(self.tracked)
+        self.assertEqual(1, len(errors))
+        self.assertIn(f"export commit {side} is not reachable from main", errors[0])
+
+        self.git("update-ref", "refs/remotes/origin/main", "main")
+        self.git("branch", "-f", "main", side)
+        errors = public_contract.validate_public_artifacts(self.tracked)
+        self.assertEqual(1, len(errors))
+        self.assertIn(f"export commit {side} is not reachable from origin/main", errors[0])
+        export.export_public_artifacts(self.source, self.tracked, durable_ref="refs/heads/main")
+        self.assertEqual(
+            [], public_contract.validate_public_artifacts(self.tracked, durable_ref="refs/heads/main")
+        )
+
+        self.git("tag", "fixture-release")
+        export.export_public_artifacts(self.source, self.tracked)
+        self.assertEqual([], public_contract.validate_public_artifacts(self.tracked))
+
+    def test_saved_export_binds_its_own_benchmark_card(self) -> None:
+        self.make_repo()
+        export.export_public_artifacts(self.source, self.tracked)
+        export.export_public_artifacts(self.source, self.saved)
+        benchmark_path = self.tracked / "benchmark-card.json"
+        benchmark_path.write_bytes(benchmark_path.read_bytes() + b"\n")
+        self.assertEqual([], public_contract.validate_public_artifacts(self.saved))
+
+        saved_card = self.saved / "benchmark-card.json"
+        saved_card.write_bytes(saved_card.read_bytes() + b"\n")
+        write_generation_manifest(self.saved)
+        self.assertEqual(
+            [f"evaluation-split-registry.json: bound split evidence drift: {BENCHMARK_CARD_BINDING}"],
+            public_contract.validate_public_artifacts(self.saved),
+        )
 
 
 if __name__ == "__main__":

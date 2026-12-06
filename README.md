@@ -426,10 +426,13 @@ python3 operant_lab_cli.py check-public-artifacts
 
 The checker verifies historical cards against the exporter, public corpus, and
 scoring protocol at their recorded Git export commit. Use a clone with full Git
-history to verify the checked-in artifacts. Cards without an export source still
-use the current checkout. Exporting to `lab/public` requires the hash-bound source
-files to match `HEAD`. Exports to other directories mark changed source bytes as
-dirty and require those same working-tree bytes to validate.
+history to verify the checked-in artifacts. The tracked `lab/public` requires
+a clean export source reachable from `origin/main`, from `main` if
+`origin/main` is unavailable, or from a tag. Exporting there requires the
+hash-bound source files to match `HEAD`. Both commands accept `--durable-ref`
+to select a different default-branch ref. Scratch exports mark changed source
+bytes as dirty, and validation uses the current checkout for dirty and legacy
+bindings. The split registry binds each export's own benchmark card.
 When the private source indexes, local receipts, and private follow-up cases are
 available, reconnect the public hashes to those exact bytes without emitting
 paths or contents:
