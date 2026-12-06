@@ -10,6 +10,10 @@ self-serve runner and local lab utilities.
   and generated case data.
 - `operant_lab/`, root `*.py`, and `examples/`: scoring, execution, lab tools,
   and fixtures.
+- `sittings/`: sitting runner and client, receipt signing and verification, and
+  review queue tools.
+- `web/`: static published-sittings table and browser-side receipt checks.
+- `proofs/`: Lean proofs for OCS invariants; `proofs/run-proofs.sh` checks them.
 - `lab/public/`: sanitized public artifacts. Private run data stays under
   `lab/runs/` and `results/`.
 - `mcp/`: read-only MCP server, scripts, tests, and generated corpus/manifest.
@@ -32,6 +36,8 @@ authentication was not run. The explicit `verify:manifest` command remains
 fail-closed when the pin is missing. Before an authenticated live release,
 provision that pin independently and run `make verify-manifest`. `make check`
 does not dispatch paid providers.
+Run the web checks alone with `make check-web`. Run the Lean proof checks with
+`proofs/run-proofs.sh` when Lean 4 is installed.
 
 # Boundaries
 
