@@ -71,13 +71,16 @@ class PublicExportBindingTests(unittest.TestCase):
 
     def test_legacy_card_checks_the_live_checkout(self) -> None:
         public = self.rebind_copy(None)
+        exporter_error = (
+            "benchmark-card.json: evidence binding exporter digest does not match "
+            "the current exporter"
+        )
+        protocol_error = (
+            "benchmark-card.json: evidence binding current_public_protocol does not match "
+            "the current checkout bytes"
+        )
         self.assertEqual(
-            [
-                "benchmark-card.json: evidence binding exporter digest does not match "
-                "the current exporter",
-                "benchmark-card.json: evidence binding current_public_protocol does not match "
-                "the current checkout bytes",
-            ],
+            [exporter_error, protocol_error],
             public_contract.validate_public_artifacts(public),
         )
 
