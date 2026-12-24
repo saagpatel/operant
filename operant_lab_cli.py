@@ -20,11 +20,7 @@ from operant_lab.preregistration import (
     load_verified_preregistration,
     write_preregistration,
 )
-from operant_lab.public_contract import (
-    FROZEN_EXPORT_NOTE,
-    is_frozen_export,
-    validate_public_artifacts,
-)
+from operant_lab.public_contract import validate_public_artifacts
 from operant_lab.submissions import TEMPLATE, load_submission, validate_submission
 
 HERE = Path(__file__).resolve().parent
@@ -85,8 +81,6 @@ def check_public_artifacts(args: argparse.Namespace) -> None:
             print(f"ERROR: {error}", file=sys.stderr)
         raise SystemExit(1)
     print(f"OK: {args.public_dir}")
-    if is_frozen_export(args.public_dir):
-        print(f"note: {FROZEN_EXPORT_NOTE}")
 
 
 def initialize_lineage(args: argparse.Namespace) -> None:

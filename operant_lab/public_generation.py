@@ -8,7 +8,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -41,6 +41,20 @@ MANIFEST_KEYS = {
     "external_immutability",
 }
 ARTIFACT_KEYS = {"sha256", "bytes"}
+# The checked-in lab/public export was written at commit ace95d9 (2026-07-17). Its
+# evidence binding records the exporter and scorer bytes of that commit, so later
+# code fixes must not read as tampering. This digest covers every artifact digest in
+# the manifest: any other export is still compared with the live checkout.
+FROZEN_EXPORT_GENERATION_SHA256 = (
+    "1496360e644a886467e1f7de9739fa2a86b254b26307dacfd2f327a354a1582a"
+)
+# Commit 57bebca updated the gen_cases.py digest in the split registry after that
+# export. Only these exact bytes are accepted in place of the exported ones.
+FROZEN_EXPORT_AMENDED_ARTIFACTS = {
+    "evaluation-split-registry.json": (
+        "cf54cf3f826c020507d1bd91818d471b6b570362ec9ae2aae06eaf6819c64720"
+    ),
+}
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 MODEL_CARD_RE = re.compile(
     r"^model-cards/[A-Za-z0-9][A-Za-z0-9._-]*\.json$"
@@ -229,23 +243,20 @@ def write_generation_manifest(public_dir: Path) -> dict[str, Any]:
     return manifest
 
 
-def _validate_generation_manifest(
-    public_dir: Path,
-    amended_artifacts: Mapping[str, str],
-) -> list[str]:
+def _verify_generation_manifest(public_dir: Path) -> tuple[list[str], bool]:
     errors: list[str] = []
     manifest_path = public_dir / GENERATION_MANIFEST_NAME
     if (
         manifest_path.is_symlink()
         or not manifest_path.is_file()
     ):
-        return ["generation manifest: missing regular commit marker"]
+        return ["generation manifest: missing regular commit marker"], False
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
-        return ["generation manifest: unreadable commit marker"]
+        return ["generation manifest: unreadable commit marker"], False
     if not isinstance(manifest, dict) or set(manifest) != MANIFEST_KEYS:
-        return ["generation manifest: fields are not exact"]
+        return ["generation manifest: fields are not exact"], False
     if (
         manifest.get("schema") != GENERATION_SCHEMA
         or manifest.get("commit_semantics") != GENERATION_COMMIT_SEMANTICS
@@ -255,7 +266,7 @@ def _validate_generation_manifest(
         errors.append("generation manifest: contract is invalid")
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, dict):
-        return [*errors, "generation manifest: artifacts must be an object"]
+        return [*errors, "generation manifest: artifacts must be an object"], False
     artifacts_are_safe = all(
         _safe_relative_artifact_key(key)
         and isinstance(value, dict)
@@ -285,6 +296,10 @@ def _validate_generation_manifest(
         expected_generation_sha256 = _generation_sha256(core)
         if manifest.get("generation_sha256") != expected_generation_sha256:
             errors.append("generation manifest: generation digest mismatch")
+    names_frozen_export = (
+        manifest.get("generation_sha256") == FROZEN_EXPORT_GENERATION_SHA256
+    )
+    amended = FROZEN_EXPORT_AMENDED_ARTIFACTS if names_frozen_export else {}
     files, inventory_errors = _inventory_public_files(public_dir)
     errors.extend(inventory_errors)
     if set(files) != set(artifacts):
@@ -294,10 +309,11 @@ def _validate_generation_manifest(
             expected = artifacts[relative]
             if not isinstance(expected, dict):
                 continue
+            digest = _sha256(files[relative])
             if (
                 files[relative].stat().st_size != expected.get("bytes")
-                or _sha256(files[relative]) != expected.get("sha256")
-            ) and _sha256(files[relative]) != amended_artifacts.get(relative):
+                or digest != expected.get("sha256")
+            ) and digest != amended.get(relative):
                 errors.append(
                     f"generation manifest: artifact bytes changed: {relative}"
                 )
@@ -305,20 +321,17 @@ def _validate_generation_manifest(
             errors.append(
                 f"generation manifest: artifact became unreadable: {relative}"
             )
-    return errors
+    # Naming the frozen generation is not enough: its bytes must also verify.
+    return errors, names_frozen_export and not errors
 
 
-def validate_generation_manifest(
-    public_dir: Path,
-    *,
-    amended_artifacts: Mapping[str, str] | None = None,
-) -> list[str]:
-    """Validate exact file membership and bytes without raising.
+def verify_generation_manifest(public_dir: Path) -> tuple[list[str], bool]:
+    """Return manifest errors and whether this is the verified frozen export.
 
-    ``amended_artifacts`` maps an artifact to the one other SHA-256 accepted for it.
+    Both come from one read of the manifest. Never raises.
     """
     try:
-        return _validate_generation_manifest(public_dir, amended_artifacts or {})
+        return _verify_generation_manifest(public_dir)
     except (
         AttributeError,
         KeyError,
@@ -328,4 +341,9 @@ def validate_generation_manifest(
         UnicodeError,
         ValueError,
     ):
-        return ["generation manifest: invalid or unstable artifact state"]
+        return ["generation manifest: invalid or unstable artifact state"], False
+
+
+def validate_generation_manifest(public_dir: Path) -> list[str]:
+    """Validate exact file membership and bytes without raising."""
+    return verify_generation_manifest(public_dir)[0]
