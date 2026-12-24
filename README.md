@@ -425,9 +425,12 @@ python3 operant_lab_cli.py check-public-artifacts
 ```
 
 The checker compares the stored bindings with the current exporter, public
-corpus, and scoring protocol. As of 2026-11-23 it exits 1 on the checked-in
-export because the split-registry bytes, exporter digest, and current public
-protocol binding differ.
+corpus, and scoring protocol. The checked-in `lab/public/` is the frozen export of
+2026-07-17 (commit `ace95d9`). The checker recognizes it by its generation digest and
+does not compare its exporter and scorer digests with today's code. Its bytes must
+still match the manifest, except for the split registry, where one later amendment
+(commit `57bebca`) is accepted by exact digest. `make check` runs this check.
+
 When the private source indexes, local receipts, and private follow-up cases are
 available, reconnect the public hashes to those exact bytes without emitting
 paths or contents:

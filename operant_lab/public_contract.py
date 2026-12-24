@@ -15,7 +15,7 @@ from .public_generation import (
     GENERATION_MANIFEST_NAME,
     PUBLIC_CORE_FILES,
     public_generation_lock,
-    validate_generation_manifest,
+    verify_generation_manifest,
 )
 
 REQUIRED_PUBLIC_FILES = {*PUBLIC_CORE_FILES, GENERATION_MANIFEST_NAME}
@@ -252,6 +252,7 @@ def _validate_evidence_binding(
     binding: dict[str, Any],
     errors: list[str],
     *,
+    frozen_export: bool = False,
     source_results: Path | None = None,
     lab_runs_dir: Path | None = None,
     private_case_overlays_dir: Path | None = None,
@@ -367,6 +368,7 @@ def _validate_evidence_binding(
         )
         if (
             exporter_digest is not None
+            and not frozen_export
             and binding.get("exporter_sha256") != exporter_digest
         ):
             errors.append(
@@ -462,7 +464,10 @@ def _validate_evidence_binding(
             )
 
     repo_root = Path(__file__).resolve().parent.parent
-    for label in ("current_public_corpus", "current_public_protocol"):
+    live_labels = ["current_public_corpus"]
+    if not frozen_export:
+        live_labels.append("current_public_protocol")
+    for label in live_labels:
         expected_current_digests: dict[str, str] = {}
         for name in sorted(EXPECTED_BINDING_KEYS[label]):
             path = repo_root / CURRENT_BINDING_PATHS[label][name]
@@ -779,7 +784,7 @@ def _validate_public_artifacts_locked(
         return [f"{public_dir}: directory must not be a symlink"]
     if not public_dir.is_dir():
         return [f"{public_dir}: not a directory"]
-    generation_errors = validate_generation_manifest(public_dir)
+    generation_errors, frozen_export = verify_generation_manifest(public_dir)
     errors.extend(generation_errors)
 
     for name in sorted(REQUIRED_PUBLIC_FILES):
@@ -857,6 +862,7 @@ def _validate_public_artifacts_locked(
             _validate_evidence_binding(
                 binding,
                 errors,
+                frozen_export=frozen_export,
                 source_results=source_results,
                 lab_runs_dir=lab_runs_dir,
                 private_case_overlays_dir=private_case_overlays_dir,
