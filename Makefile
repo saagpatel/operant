@@ -15,6 +15,7 @@ check-python:
 	OPERANT_OPERATOR_CONTRACT=examples/example-operator-contract.md uv run python selftest.py
 	OPERANT_OPERATOR_CONTRACT=examples/example-operator-contract.md uv run python -m unittest discover -p 'test_*.py'
 	uv run python verify_evaluation_split.py
+	uv run python operant_lab_cli.py check-public-artifacts
 	uv run ruff check operant_lab ./*.py
 
 check-mcp:

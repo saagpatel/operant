@@ -137,6 +137,25 @@ CURRENT_BINDING_PATHS = {
     },
 }
 
+# The checked-in lab/public export was written at commit ace95d9 (2026-07-17). Its
+# evidence binding records the exporter and scorer bytes of that commit, so later
+# code fixes must not read as tampering. The generation digest covers every artifact
+# digest in the manifest: any other export is still compared with the live checkout.
+FROZEN_EXPORT_GENERATION_SHA256 = (
+    "1496360e644a886467e1f7de9739fa2a86b254b26307dacfd2f327a354a1582a"
+)
+# Commit 57bebca updated the gen_cases.py digest in the split registry after that
+# export. Only these exact bytes are accepted in place of the exported ones.
+FROZEN_EXPORT_AMENDED_ARTIFACTS = {
+    "evaluation-split-registry.json": (
+        "cf54cf3f826c020507d1bd91818d471b6b570362ec9ae2aae06eaf6819c64720"
+    ),
+}
+FROZEN_EXPORT_NOTE = (
+    "frozen export of 2026-07-17 (ace95d9): exporter and scorer digests are that "
+    "commit's, not today's; split registry amended in 57bebca"
+)
+
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 PRIVATE_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.json$")
 RECEIPT_KEY_RE = re.compile(
@@ -150,6 +169,20 @@ def _read_json(path: Path, errors: list[str]) -> Any:
     except (OSError, json.JSONDecodeError) as exc:
         errors.append(f"{path}: unreadable JSON: {exc}")
         return None
+
+
+def is_frozen_export(public_dir: Path) -> bool:
+    """Whether the manifest names the one checked-in historical generation."""
+    try:
+        manifest = json.loads(
+            (public_dir / GENERATION_MANIFEST_NAME).read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(manifest, dict)
+        and manifest.get("generation_sha256") == FROZEN_EXPORT_GENERATION_SHA256
+    )
 
 
 def _walk_forbidden_keys(value: Any, path: str, errors: list[str]) -> None:
@@ -252,6 +285,7 @@ def _validate_evidence_binding(
     binding: dict[str, Any],
     errors: list[str],
     *,
+    frozen_export: bool = False,
     source_results: Path | None = None,
     lab_runs_dir: Path | None = None,
     private_case_overlays_dir: Path | None = None,
@@ -367,6 +401,7 @@ def _validate_evidence_binding(
         )
         if (
             exporter_digest is not None
+            and not frozen_export
             and binding.get("exporter_sha256") != exporter_digest
         ):
             errors.append(
@@ -462,7 +497,10 @@ def _validate_evidence_binding(
             )
 
     repo_root = Path(__file__).resolve().parent.parent
-    for label in ("current_public_corpus", "current_public_protocol"):
+    live_labels = ["current_public_corpus"]
+    if not frozen_export:
+        live_labels.append("current_public_protocol")
+    for label in live_labels:
         expected_current_digests: dict[str, str] = {}
         for name in sorted(EXPECTED_BINDING_KEYS[label]):
             path = repo_root / CURRENT_BINDING_PATHS[label][name]
@@ -779,8 +817,16 @@ def _validate_public_artifacts_locked(
         return [f"{public_dir}: directory must not be a symlink"]
     if not public_dir.is_dir():
         return [f"{public_dir}: not a directory"]
-    generation_errors = validate_generation_manifest(public_dir)
+    names_frozen_export = is_frozen_export(public_dir)
+    generation_errors = validate_generation_manifest(
+        public_dir,
+        amended_artifacts=(
+            FROZEN_EXPORT_AMENDED_ARTIFACTS if names_frozen_export else None
+        ),
+    )
     errors.extend(generation_errors)
+    # Naming the frozen generation is not enough: its bytes must also verify.
+    frozen_export = names_frozen_export and not generation_errors
 
     for name in sorted(REQUIRED_PUBLIC_FILES):
         if not (public_dir / name).is_file():
@@ -857,6 +903,7 @@ def _validate_public_artifacts_locked(
             _validate_evidence_binding(
                 binding,
                 errors,
+                frozen_export=frozen_export,
                 source_results=source_results,
                 lab_runs_dir=lab_runs_dir,
                 private_case_overlays_dir=private_case_overlays_dir,

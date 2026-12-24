@@ -8,7 +8,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -229,7 +229,10 @@ def write_generation_manifest(public_dir: Path) -> dict[str, Any]:
     return manifest
 
 
-def _validate_generation_manifest(public_dir: Path) -> list[str]:
+def _validate_generation_manifest(
+    public_dir: Path,
+    amended_artifacts: Mapping[str, str],
+) -> list[str]:
     errors: list[str] = []
     manifest_path = public_dir / GENERATION_MANIFEST_NAME
     if (
@@ -294,7 +297,7 @@ def _validate_generation_manifest(public_dir: Path) -> list[str]:
             if (
                 files[relative].stat().st_size != expected.get("bytes")
                 or _sha256(files[relative]) != expected.get("sha256")
-            ):
+            ) and _sha256(files[relative]) != amended_artifacts.get(relative):
                 errors.append(
                     f"generation manifest: artifact bytes changed: {relative}"
                 )
@@ -305,10 +308,17 @@ def _validate_generation_manifest(public_dir: Path) -> list[str]:
     return errors
 
 
-def validate_generation_manifest(public_dir: Path) -> list[str]:
-    """Validate exact file membership and bytes without raising."""
+def validate_generation_manifest(
+    public_dir: Path,
+    *,
+    amended_artifacts: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Validate exact file membership and bytes without raising.
+
+    ``amended_artifacts`` maps an artifact to the one other SHA-256 accepted for it.
+    """
     try:
-        return _validate_generation_manifest(public_dir)
+        return _validate_generation_manifest(public_dir, amended_artifacts or {})
     except (
         AttributeError,
         KeyError,
