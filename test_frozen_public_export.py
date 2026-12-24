@@ -6,8 +6,8 @@ import shutil
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
-from unittest import mock
 
 from operant_lab import public_contract, public_generation
 
@@ -101,7 +101,7 @@ class FrozenPublicExportTests(unittest.TestCase):
                 reads.append(target)
             return read_text(target, *args, **kwargs)
 
-        with mock.patch.object(Path, "read_text", counting):
+        with unittest.mock.patch.object(Path, "read_text", counting):
             public_generation.verify_generation_manifest(self.public)
         self.assertEqual(len(reads), 1)
 
