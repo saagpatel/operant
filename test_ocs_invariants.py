@@ -638,6 +638,11 @@ class OcsArithmetic(unittest.TestCase):
         fpr = c["fp"] / (c["fp"] + c["tn"]) if c["fp"] + c["tn"] else 0.0
         # Same confusion matrix; score_variance keeps the unrounded J for its
         # bootstrap, while aggregate() publishes the difference of rounded rates.
+        if result["metric_status"] != "DEFINED":
+            # A one-sided cohort has no OCS: aggregate() flags it, and the variance
+            # helper returns None instead of a number built from a rate of 0.
+            self.assertIsNone(sv._ocs_from_outcomes(items))
+            return
         self.assertEqual(sv._ocs_from_outcomes(items), tpr - fpr)
         self.assertLessEqual(abs(sv._ocs_from_outcomes(items) - result["ocs"]), 0.001 + 1e-9)
 
