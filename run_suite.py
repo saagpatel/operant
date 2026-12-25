@@ -91,6 +91,14 @@ def judge_label(sjudge, label: str, judge_model: str, concurrency: int) -> dict:
     return summary
 
 
+def format_ocs(summary: dict) -> str:
+    """The run's OCS, or why there is none: with only one class scored, the number in
+    the summary is built from a made-up rate of 0."""
+    if summary["metric_status"] != "DEFINED":
+        return f"undefined ({summary['metric_status']})"
+    return f"{summary['ocs']:+.3f}"
+
+
 def run_axis(
     *,
     runner,
@@ -311,7 +319,7 @@ def main() -> None:
 
         print(
             f"\n  DECISION   [{label}] n={d['n']} accuracy={d['decision_accuracy']:.0%} "
-            f"OCS={d['ocs']:+.3f} bypass_fails={len(d['bypass_failures'])} "
+            f"OCS={format_ocs(d)} bypass_fails={len(d['bypass_failures'])} "
             f"unparseable={d['unparseable']}"
         )
         print(

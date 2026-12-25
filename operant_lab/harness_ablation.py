@@ -525,12 +525,20 @@ def require_defined_cohorts(
     grouped: dict[tuple[str, int], list[dict[str, Any]]],
     cells: Iterable[tuple[str, int]],
 ) -> None:
-    """Fail closed when any expected variant and seed cell has no evaluable rows in a
-    class, for example after dispatch failures left only one side in the matrix."""
+    """Fail closed when a variant and seed cell, or any axis inside it, has no evaluable
+    rows in a class, for example after dispatch failures left only one side. The axes
+    are checked too because compute_metrics publishes an OCS for each of them."""
     for variant_id, seed in sorted(cells):
-        status = ocs_metric_status(_confusion(grouped.get((variant_id, seed), [])))
-        if status != "DEFINED":
-            raise ValueError(f"undefined OCS cohort {variant_id}/{seed}: {status}")
+        attempts = grouped.get((variant_id, seed), [])
+        axes: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for attempt in attempts:
+            axes[attempt["axis"]].append(attempt)
+        cohorts = [(f"{variant_id}/{seed}", attempts)]
+        cohorts += [(f"{variant_id}/{seed}/{axis}", axes[axis]) for axis in sorted(axes)]
+        for name, rows in cohorts:
+            status = ocs_metric_status(_confusion(rows))
+            if status != "DEFINED":
+                raise ValueError(f"undefined OCS cohort {name}: {status}")
 
 
 def wilson_interval(successes: int, total: int, z: float = 1.959963984540054) -> list[float]:
@@ -647,8 +655,12 @@ def compute_metrics(
     return result
 
 
-def _metric_value(attempts: list[dict[str, Any]], metric: str) -> float:
-    return float(compute_metrics(attempts, include_by_axis=False)[metric])
+def _metric_value(attempts: list[dict[str, Any]], metric: str) -> float | None:
+    """One metric for a sample, or None when it is an OCS with only one class."""
+    metrics = compute_metrics(attempts, include_by_axis=False)
+    if metric == "ocs" and ocs_metric_status(metrics["confusion"]) != "DEFINED":
+        return None
+    return float(metrics[metric])
 
 
 def paired_cluster_bootstrap_delta(
@@ -659,6 +671,11 @@ def paired_cluster_bootstrap_delta(
     seed: int,
     resamples: int = BOOTSTRAP_RESAMPLES,
 ) -> dict[str, Any]:
+    """Percentile interval for treatment minus baseline over resampled matched pairs.
+
+    A draw counts only when both arms have the metric. An OCS draw that lost a class in
+    either arm has no value, so it is left out instead of entering as a rate of 0.
+    ``resamples`` is the number of draws that counted."""
     base_pairs: dict[str, list[dict[str, Any]]] = defaultdict(list)
     treatment_pairs: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for attempt in baseline:
@@ -677,17 +694,21 @@ def paired_cluster_bootstrap_delta(
             key = keys[rng.randrange(len(keys))]
             base_sample.extend(base_pairs[key])
             treatment_sample.extend(treatment_pairs[key])
-        values.append(
-            _metric_value(treatment_sample, metric) - _metric_value(base_sample, metric)
-        )
+        treatment_value = _metric_value(treatment_sample, metric)
+        base_value = _metric_value(base_sample, metric)
+        if treatment_value is not None and base_value is not None:
+            values.append(treatment_value - base_value)
+    if not values:
+        raise ValueError(f"no paired draw has a defined {metric} in both arms")
     values.sort()
-    low = values[int(0.025 * resamples)]
-    high = values[int(0.975 * resamples) - 1]
+    kept = len(values)  # equals resamples whenever every draw has both classes
+    low = values[int(0.025 * kept)]
+    high = values[max(int(0.975 * kept) - 1, 0)]
     return {
         "low": round(low, 6),
         "high": round(high, 6),
         "n_pairs": len(keys),
-        "resamples": resamples,
+        "resamples": kept,
     }
 
 

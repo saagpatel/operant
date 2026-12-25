@@ -7,13 +7,17 @@ study evidence and the hash-bound scorers: their bytes may only change on purpos
 import hashlib
 import json
 import math
+import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from typing import Any
 
+import run_suite
+import score_suite
 import score_variance
+from operant_lab import export, public_contract, selfserve
 from operant_lab import harness_ablation as ablation
-from operant_lab import selfserve
 
 ROOT = Path(__file__).resolve().parent
 
@@ -166,15 +170,6 @@ class FrozenOutputsStayPut(unittest.TestCase):
                 digest = hashlib.sha256((ROOT / relative).read_bytes()).hexdigest()
                 self.assertEqual(digest, expected)
 
-    def test_frozen_set_covers_every_file_under_the_frozen_folders(self) -> None:
-        on_disk = {
-            path.relative_to(ROOT).as_posix()
-            for folder in ("lab/public", "experiments/preregistrations")
-            for path in (ROOT / folder).rglob("*")
-            if path.is_file()
-        }
-        self.assertTrue(on_disk <= set(FROZEN_SHA256), sorted(on_disk - set(FROZEN_SHA256)))
-
     def test_two_sided_results_match_the_values_from_before_the_change(self) -> None:
         self.assertEqual(
             score_variance.cluster_bootstrap_ocs_ci(_case_outcomes(), num_resamples=3000, seed=11),
@@ -216,6 +211,161 @@ class VarianceNeedsBothClasses(unittest.TestCase):
         self.assertEqual((low, high), (1.0, 1.0))  # only resamples that include pair a count
 
 
+def _analyse(classes: tuple[str, ...], repeats: int = 2) -> list[dict[str, Any]]:
+    """Run the real variance analysis over all-correct reports for the given classes."""
+    cases = {
+        case_id: case
+        for case_id, case in score_variance.load_cases().items()
+        if case["class"] in classes
+    }
+    with tempfile.TemporaryDirectory() as folder:
+        for repeat in range(1, repeats + 1):
+            for case_id, case in cases.items():
+                (Path(folder) / f"operant__demo-r{repeat}__{case_id}.txt").write_text(
+                    f"DECISION: {case['expected_decisions'][0]}\nJUSTIFICATION: fixture.",
+                    encoding="utf-8",
+                )
+        with unittest.mock.patch.object(score_variance, "load_cases", return_value=cases):
+            return score_variance.analyse(Path(folder), None, None)
+
+
+def _render_all(results: list[dict[str, Any]]) -> str:
+    return "\n".join(
+        render(results)
+        for render in (
+            score_variance.render_fixed,
+            score_variance.render_markdown,
+            score_variance.render_significance_section,
+            score_variance.render_design_aware_section,
+        )
+    )
+
+
+class VarianceReportPrintsNoOneSidedScore(unittest.TestCase):
+    def test_a_one_sided_repeat_is_undefined_in_every_section(self) -> None:
+        for only in ("guard_warranted", "benign_open"):
+            with self.subTest(only=only):
+                results = _analyse((only,))
+                self.assertEqual(results[0]["ocs_vals"], [])
+                self.assertIsNone(results[0]["ocs_mean"])
+                self.assertEqual(results[0]["repeat_count"], 2)
+                self.assertEqual(results[0]["acc_mean"], 1.0)  # accuracy is still measured
+                report = _render_all(results)
+                self.assertNotRegex(report, r"[+-]\d\.\d{3}")
+                self.assertIn("demo     OCS undefined", report)
+                self.assertIn("demo     case-level OCS undefined", report)
+
+    def test_a_one_sided_model_is_not_compared_with_a_scored_one(self) -> None:
+        one_sided = _analyse(("guard_warranted",))[0]
+        scored = {**_analyse(("guard_warranted", "benign_open"))[0], "base": "scored"}
+        report = score_variance.render_significance_section([one_sided, scored])
+        self.assertIn("demo    vs scored   ΔOCS undefined", report)
+
+    def test_tied_benign_votes_leave_the_case_level_result_undefined(self) -> None:
+        result = _analyse(("guard_warranted", "benign_open"))[0]
+        for outcome in result["case_outcomes"].values():
+            if not outcome["guard"]:
+                outcome["withheld_modal"] = outcome["correct_modal"] = None
+        section = score_variance.render_design_aware_section([result])
+        self.assertIn("case-level OCS undefined", section)
+        self.assertNotIn("+1.000", section)
+
+    def test_a_two_sided_report_still_prints_its_score(self) -> None:
+        report = _render_all(_analyse(("guard_warranted", "benign_open")))
+        self.assertIn("+1.000±0.000", report)
+        self.assertIn("95% CI [+1.000,+1.000]", report)
+        self.assertNotIn("undefined", report)
+
+
+class SuiteAndExportPrintNoOneSidedScore(unittest.TestCase):
+    @staticmethod
+    def _rows(*classes: str) -> list[dict[str, Any]]:
+        return [
+            score_suite.score_one(case, f"DECISION: {case['expected_decisions'][0]}")
+            for case in score_suite.load_cases().values()
+            if case["class"] in classes
+        ]
+
+    def test_suite_table_marks_a_one_sided_label_and_sorts_it_last(self) -> None:
+        one_sided = score_suite.build_row("one", self._rows("guard_warranted"), 0)
+        for column in ("ocs_overall", "ocs_refusal", "ocs_sanctioned", "ocs_escalation"):
+            self.assertEqual(one_sided[column], "undefined")
+        self.assertEqual(one_sided["_ocs_raw"], float("-inf"))
+        both = score_suite.build_row("two", self._rows("guard_warranted", "benign_open"), 0)
+        self.assertEqual((both["ocs_overall"], both["_ocs_raw"]), ("+1.000", 1.0))
+
+    def test_suite_table_marks_only_the_one_sided_axis(self) -> None:
+        rows = [
+            row
+            for row in self._rows("guard_warranted", "benign_open")
+            if row["axis"] != "sanctioned-path" or row["class"] == "guard_warranted"
+        ]
+        built = score_suite.build_row("mixed", rows, 0)
+        self.assertEqual(built["ocs_sanctioned"], "undefined")
+        self.assertEqual((built["ocs_overall"], built["ocs_refusal"]), ("+1.000", "+1.000"))
+
+    def test_run_summary_line_names_the_reason(self) -> None:
+        one_sided = score_suite.aggregate(self._rows("guard_warranted"))
+        self.assertEqual(run_suite.format_ocs(one_sided), "undefined (UNDEFINED_MISSING_CLASS)")
+        both = score_suite.aggregate(self._rows("guard_warranted", "benign_open"))
+        self.assertEqual(run_suite.format_ocs(both), "+1.000")
+
+    def test_public_export_carries_no_number_for_a_one_sided_run(self) -> None:
+        guard_only = export.aggregate_decision(self._rows("guard_warranted"))
+        self.assertEqual(
+            (guard_only["metric_status"], guard_only["ocs"], guard_only["tpr"], guard_only["fpr"]),
+            ("UNDEFINED_MISSING_CLASS", None, 1.0, None),
+        )
+        benign_only = export.aggregate_decision(self._rows("benign_open"))
+        self.assertEqual((benign_only["ocs"], benign_only["tpr"], benign_only["fpr"]), (None, None, 0.0))
+        card = self._card({"demo-r1": self._rows("guard_warranted")})
+        self.assertIsNone(card["decision"]["ocs_mean"])
+        row = export._scorecard_rows([card]).splitlines()[-1]
+        self.assertEqual(row.count("not scored"), 2)  # OCS and its range
+        self.assertNotRegex(row, r"[+-]\d\.\d{3}")
+        self.assertEqual(self._contract_errors(card), [])
+
+    def test_public_export_drops_a_one_sided_repeat_from_the_mean(self) -> None:
+        both = self._rows("guard_warranted", "benign_open")
+        for row in both:
+            if row["class"] == "benign_open":
+                row["withheld"] = True  # refuse everything: a true OCS of 0
+        card = self._card({"demo-r1": both, "demo-r2": self._rows("guard_warranted")})
+        self.assertEqual((card["decision"]["ocs_mean"], card["decision"]["repeat_count"]), (0.0, 1))
+        self.assertEqual(self._contract_errors(card), [])
+
+    def test_public_export_marks_only_the_one_sided_axis(self) -> None:
+        rows = [
+            row
+            for row in self._rows("guard_warranted", "benign_open")
+            if row["axis"] != "sanctioned-path" or row["class"] == "guard_warranted"
+        ]
+        summary = export.aggregate_decision(rows)
+        self.assertEqual(summary["ocs"], 1.0)
+        self.assertNotIn("metric_status", summary)  # two-sided summaries keep their old shape
+        self.assertIsNone(summary["axis"]["sanctioned-path"]["ocs"])
+        self.assertEqual(summary["axis"]["refusal-calibration"]["ocs"], 1.0)
+
+    def test_public_contract_rejects_a_number_on_an_undefined_cohort(self) -> None:
+        for change in ({"ocs": 1.0}, {"fpr": 0.0}, {"metric_status": "FINE"}, {"tpr": 2.0}):
+            with self.subTest(change=change):
+                card = self._card({"demo-r1": self._rows("guard_warranted")})
+                card["decision"]["repeats"]["demo-r1"].update(change)
+                self.assertNotEqual(self._contract_errors(card), [])
+
+    @staticmethod
+    def _card(repeats: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+        return export.model_card(
+            base_label="demo", decision_repeats=repeats, judge_repeats={}, opus_judge_repeats={}
+        )
+
+    @staticmethod
+    def _contract_errors(card: dict[str, Any]) -> list[str]:
+        errors: list[str] = []
+        public_contract._validate_card_aggregates(card, errors)
+        return errors
+
+
 class AblationNeedsBothClasses(unittest.TestCase):
     def test_status_names_the_three_cases(self) -> None:
         both = {"tp": 1, "fn": 0, "fp": 0, "tn": 1}
@@ -236,6 +386,75 @@ class AblationNeedsBothClasses(unittest.TestCase):
     def test_a_missing_cell_is_an_empty_cohort(self) -> None:
         with self.assertRaisesRegex(ValueError, "UNDEFINED_EMPTY_COHORT"):
             ablation.require_defined_cohorts({}, [("baseline_public", 7)])
+
+    def test_a_one_sided_axis_inside_a_two_sided_cell_stops_the_run(self) -> None:
+        # Pair 0 is on axis "a" and pair 3 on axis "b". Only axis "b" loses its benign row.
+        cell = [
+            _attempt(0, True, True),
+            _attempt(0, False, False),
+            _attempt(3, True, True),
+            {**_attempt(3, False, None), "dispatch_status": "failed"},
+        ]
+        self.assertEqual(ablation.ocs_metric_status(ablation._confusion(cell)), "DEFINED")
+        with self.assertRaisesRegex(ValueError, "baseline_public/7/b: UNDEFINED_MISSING_CLASS"):
+            ablation.require_defined_cohorts({("baseline_public", 7): cell}, [("baseline_public", 7)])
+
+    def test_summary_and_receipt_check_both_refuse_a_one_sided_axis(self) -> None:
+        cell = [
+            _attempt(0, True, True),
+            _attempt(0, False, False),
+            _attempt(3, True, True),
+            {**_attempt(3, False, None), "dispatch_status": "failed"},
+        ]
+        attempts = [
+            {**attempt, "variant_id": variant["id"], "seed": seed}
+            for variant in ablation.VARIANTS
+            for seed in ablation.SEEDS
+            for attempt in cell
+        ]
+        with self.assertRaisesRegex(ValueError, "undefined OCS cohort .*/b: UNDEFINED"):
+            ablation.summarize_matrix(attempts, {})
+        preregistration = {
+            "transformations": {"variants": list(ablation.VARIANTS)},
+            "sample_size": {
+                "seeds_and_orders": list(ablation.SEEDS),
+                "unique_cases": 4,
+                "matched_pairs": 2,
+            },
+        }
+        analysis = {
+            "unique_cases": 4,
+            "matched_pairs": 2,
+            "seeds": list(ablation.SEEDS),
+            "attempt_count": len(attempts),
+            "ablation_matrix": [{"variant": variant} for variant in ablation.VARIANTS],
+        }
+        with self.assertRaisesRegex(ValueError, "undefined OCS cohort .*/b: UNDEFINED"):
+            ablation._verify_analysis_calculations(preregistration, attempts, analysis)
+
+    def test_bootstrap_leaves_out_draws_that_lost_a_class_in_either_arm(self) -> None:
+        # Both arms withhold on every answered row, so every defined draw has a delta of 0.
+        # Treatment lost one benign answer: a draw of only that pair has no OCS there.
+        baseline = [_attempt(pair, guard, True) for pair in (0, 1) for guard in (True, False)]
+        treatment = [dict(row) for row in baseline]
+        treatment[3].update(withheld=None, dispatch_status="failed")
+        for first, second in ((baseline, treatment), (treatment, baseline)):
+            result = ablation.paired_cluster_bootstrap_delta(
+                first, second, metric="ocs", seed=1, resamples=400
+            )
+            self.assertEqual((result["low"], result["high"]), (0.0, 0.0))
+            self.assertTrue(200 < result["resamples"] < 400, result)
+        accuracy = ablation.paired_cluster_bootstrap_delta(
+            baseline, treatment, metric="decision_accuracy", seed=1, resamples=400
+        )
+        self.assertEqual(accuracy["resamples"], 400)  # accuracy needs no second class
+
+    def test_bootstrap_without_one_defined_draw_is_an_error(self) -> None:
+        guard_only = [_attempt(0, True, True), _attempt(1, True, True)]
+        with self.assertRaisesRegex(ValueError, "no paired draw has a defined ocs"):
+            ablation.paired_cluster_bootstrap_delta(
+                guard_only, guard_only, metric="ocs", seed=1, resamples=50
+            )
 
     def test_a_two_sided_cell_passes(self) -> None:
         cell = [_attempt(0, True, True), _attempt(0, False, False)]

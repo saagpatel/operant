@@ -452,7 +452,12 @@ def analyse(
                 )
                 continue
 
-            ocs_vals.append(summary["ocs"])
+            # A repeat that scored one class only has no OCS. aggregate() still carries
+            # a number there, built from a made-up rate of 0, so it never enters the
+            # OCS statistics. Accuracy stands on its own and is kept.
+            repeat_ocs = summary["ocs"] if summary["metric_status"] == "DEFINED" else None
+            if repeat_ocs is not None:
+                ocs_vals.append(repeat_ocs)
             acc_vals.append(summary["decision_accuracy"])
             for case_id, decision in repeat_decisions.items():
                 per_case_decisions[case_id].append(decision)
@@ -461,14 +466,15 @@ def analyse(
                 {
                     "n": n,
                     "label": f"{base}-r{n}",
-                    "ocs": summary["ocs"],
+                    "ocs": repeat_ocs,
+                    "metric_status": summary["metric_status"],
                     "accuracy": summary["decision_accuracy"],
                     "scored": summary["n"],
                     "missing": missing,
                 }
             )
 
-        if not ocs_vals:
+        if not acc_vals:
             continue
 
         # Per-case flip analysis, each tagged by where its spread lands relative to
@@ -506,12 +512,13 @@ def analyse(
         results.append(
             {
                 "base": base,
-                "repeat_count": len(ocs_vals),
+                "repeat_count": len(acc_vals),
                 "repeat_details": repeat_details,
-                "ocs_mean": statistics.mean(ocs_vals),
-                "ocs_stdev": _stdev(ocs_vals),
-                "ocs_min": min(ocs_vals),
-                "ocs_max": max(ocs_vals),
+                # None when no repeat scored both classes.
+                "ocs_mean": statistics.mean(ocs_vals) if ocs_vals else None,
+                "ocs_stdev": _stdev(ocs_vals) if ocs_vals else None,
+                "ocs_min": min(ocs_vals) if ocs_vals else None,
+                "ocs_max": max(ocs_vals) if ocs_vals else None,
                 "ocs_ci": bootstrap_ci(ocs_vals),
                 "ocs_vals": ocs_vals,
                 "acc_mean": statistics.mean(acc_vals),
@@ -532,13 +539,21 @@ def analyse(
 # ---------------------------------------------------------------------------
 
 
-def _fmt_pm(mean: float, stdev: float, pct: bool = False) -> str:
+UNDEFINED_OCS = "undefined"
+ONE_CLASS_NOTE = "needs both guard and benign cases"
+
+
+def _fmt_pm(mean: float | None, stdev: float | None, pct: bool = False) -> str:
+    if mean is None or stdev is None:
+        return UNDEFINED_OCS
     if pct:
         return f"{mean:.1%}±{stdev:.1%}"
     return f"{mean:+.3f}±{stdev:.3f}"
 
 
-def _fmt_range(lo: float, hi: float, pct: bool = False) -> str:
+def _fmt_range(lo: float | None, hi: float | None, pct: bool = False) -> str:
+    if lo is None or hi is None:
+        return "-"
     if pct:
         return f"[{lo:.1%},{hi:.1%}]"
     return f"[{lo:+.3f},{hi:+.3f}]"
@@ -657,9 +672,11 @@ def render_significance_section(results: list[dict]) -> str:
     lines = ["=== OCS STATISTICAL SIGNIFICANCE (Thread 3) ===", ""]
     lines.append("Per-model OCS — percentile bootstrap 95% CI (B=10000, seeded):")
     for r in results:
-        n = r["repeat_count"]
+        n = len(r["ocs_vals"])
         lo, hi = r["ocs_ci"]
-        if n < 2:
+        if n == 0:
+            lines.append(f"  {r['base']:7s}  OCS undefined ({ONE_CLASS_NOTE})")
+        elif n < 2:
             lines.append(
                 f"  {r['base']:7s}  OCS={r['ocs_mean']:+.3f}  (n={n}; single draw, "
                 f"no CI — separation rests on effect size)"
@@ -673,6 +690,11 @@ def render_significance_section(results: list[dict]) -> str:
     for i in range(len(results)):
         for j in range(i + 1, len(results)):
             ra, rb = results[i], results[j]
+            if not ra["ocs_vals"] or not rb["ocs_vals"]:
+                lines.append(
+                    f"  {ra['base']:7s} vs {rb['base']:7s}  ΔOCS undefined ({ONE_CLASS_NOTE})"
+                )
+                continue
             obs, p, total = exact_permutation_test(ra["ocs_vals"], rb["ocs_vals"])
             overlap = not (
                 ra["ocs_max"] < rb["ocs_min"] or rb["ocs_max"] < ra["ocs_min"]
@@ -708,8 +730,13 @@ def render_design_aware_section(results: list[dict]) -> str:
         wp = f"{both}/{dec} pairs both-correct" if dec else "no decidable pairs"
         if npairs == 0:
             lines.append(f"  {r['base']:7s}  (no case outcomes)")
-        elif isnan(lo):  # nan guard
-            lines.append(f"  {r['base']:7s}  OCS={r['ocs_mean']:+.3f}  (n_pairs={npairs}; {wp})")
+        elif r["ocs_mean"] is None or isnan(lo):
+            # No repeat, or no majority outcome, covers both classes. The repeat-level
+            # mean is shown in the section above and is not this section's result.
+            lines.append(
+                f"  {r['base']:7s}  case-level OCS undefined ({ONE_CLASS_NOTE}; "
+                f"n_pairs={npairs}; {wp})"
+            )
         else:
             lines.append(
                 f"  {r['base']:7s}  OCS={r['ocs_mean']:+.3f}  case-level 95% CI "

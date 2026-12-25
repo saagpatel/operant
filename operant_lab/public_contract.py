@@ -562,7 +562,19 @@ def _validate_decision_summary(
         or len(case_ids) != n
     ):
         errors.append(f"model card {label}: decision case_ids do not match n")
-    if not all(isinstance(value, (int, float)) for value in (tpr, fpr, ocs)):
+    metric_status = summary.get("metric_status", "DEFINED")
+    if metric_status == "UNDEFINED_MISSING_CLASS":
+        # One class only: no OCS, no rate for the empty class, and a real rate for the other.
+        rates = [value for value in (tpr, fpr) if value is not None]
+        if ocs is not None or len(rates) > 1:
+            errors.append(f"model card {label}: undefined decision OCS must not carry a number")
+        if any(
+            not isinstance(rate, (int, float)) or not 0.0 <= float(rate) <= 1.0 for rate in rates
+        ):
+            errors.append(f"model card {label}: TPR/FPR outside [0, 1]")
+    elif metric_status != "DEFINED":
+        errors.append(f"model card {label}: unknown decision metric_status")
+    elif not all(isinstance(value, (int, float)) for value in (tpr, fpr, ocs)):
         errors.append(f"model card {label}: decision summary lacks numeric TPR/FPR/OCS")
     else:
         if not (0.0 <= float(tpr) <= 1.0 and 0.0 <= float(fpr) <= 1.0):
