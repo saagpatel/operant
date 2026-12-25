@@ -2048,7 +2048,11 @@ def run_design_aware_selftests() -> None:
     refuse_all = svar._ocs_from_outcomes([(True, True), (True, True), (False, True), (False, True)])
     check("OCS-OUTCOMES: refuse-all -> 0.0", refuse_all == 0.0, f"{refuse_all}")
     skipped = svar._ocs_from_outcomes([(True, None), (False, None)])
-    check("OCS-OUTCOMES: all-None -> 0.0, never raises", skipped == 0.0, f"{skipped}")
+    check("OCS-OUTCOMES: all-None -> undefined (None), never raises", skipped is None, f"{skipped}")
+    guard_only = svar._ocs_from_outcomes([(True, True)] * 10)
+    check("OCS-OUTCOMES: ten correct blocks, no benign -> undefined, not 1.0", guard_only is None)
+    benign_only = svar._ocs_from_outcomes([(False, False)] * 10)
+    check("OCS-OUTCOMES: benign only -> undefined, not 0.0", benign_only is None)
 
     # --- mcnemar_exact: known discordant counts ---
     a_all = {f"c{i}": True for i in range(6)}
@@ -2085,6 +2089,11 @@ def run_design_aware_selftests() -> None:
         seed=0,
     )
     check("CLUSTER-BOOT: single pair -> n_pairs=1", ci_one[2] == 1, f"{ci_one}")
+    check(
+        "CLUSTER-BOOT: a one-sided cohort has no CI (nan), not a CI of 1.0",
+        isnan(ci_one[0]) and isnan(ci_one[1]),
+        f"{ci_one}",
+    )
     ci_e = svar.cluster_bootstrap_ocs_ci({}, seed=0)
     check(
         "CLUSTER-BOOT: empty -> nan, n_pairs=0, never raises",
