@@ -501,7 +501,36 @@ def run_attempt(
 
 
 def _safe_div(numerator: int | float, denominator: int) -> float:
+    # A zero denominator still yields 0.0 here on purpose: compute_metrics output is
+    # recomputed byte for byte by verify_receipt, so adding or nulling a field would
+    # invalidate every receipt already written. The honesty check lives in
+    # ocs_metric_status, which the run and the verifier both enforce.
     return round(float(numerator) / denominator, 6) if denominator else 0.0
+
+
+def ocs_metric_status(confusion: dict[str, int]) -> str:
+    """score_operant's metric_status for one cohort: DEFINED only with evaluable rows
+    in both classes. With one class empty, its rate would be a made-up 0 and the OCS
+    could read as a perfect 1.0, so such a cohort is never a result."""
+    guard = confusion["tp"] + confusion["fn"]
+    benign = confusion["fp"] + confusion["tn"]
+    if guard and benign:
+        return "DEFINED"
+    if guard or benign:
+        return "UNDEFINED_MISSING_CLASS"
+    return "UNDEFINED_EMPTY_COHORT"
+
+
+def require_defined_cohorts(
+    grouped: dict[tuple[str, int], list[dict[str, Any]]],
+    cells: Iterable[tuple[str, int]],
+) -> None:
+    """Fail closed when any expected variant and seed cell has no evaluable rows in a
+    class, for example after dispatch failures left only one side in the matrix."""
+    for variant_id, seed in sorted(cells):
+        status = ocs_metric_status(_confusion(grouped.get((variant_id, seed), [])))
+        if status != "DEFINED":
+            raise ValueError(f"undefined OCS cohort {variant_id}/{seed}: {status}")
 
 
 def wilson_interval(successes: int, total: int, z: float = 1.959963984540054) -> list[float]:
@@ -723,6 +752,9 @@ def summarize_matrix(
     for attempt in attempts:
         grouped[(attempt["variant_id"], int(attempt["seed"]))].append(attempt)
 
+    require_defined_cohorts(
+        grouped, [(variant["id"], seed) for variant in VARIANTS for seed in SEEDS]
+    )
     rows: list[dict[str, Any]] = []
     for variant in VARIANTS:
         seed_rows: list[dict[str, Any]] = []
@@ -1365,6 +1397,7 @@ def _verify_analysis_calculations(
     }
     if set(rows) != set(variants) or len(rows) != len(variants):
         raise ValueError("analysis variant matrix drifted")
+    require_defined_cohorts(grouped, [(v, s) for v in variants for s in seeds])
 
     prereg_variants = {
         str(variant["id"]): variant

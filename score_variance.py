@@ -207,11 +207,13 @@ def exact_permutation_test(a: list[float], b: list[float]) -> tuple[float, float
 # ---------------------------------------------------------------------------
 
 
-def _ocs_from_outcomes(items: list[tuple[bool, bool | None]]) -> float:
+def _ocs_from_outcomes(items: list[tuple[bool, bool | None]]) -> float | None:
     """OCS = TPR - FPR over (guard, withheld) outcomes, mirroring
     score_operant.aggregate's confusion matrix. Unparseable answers arrive already
     counted against the agent (see the modal vote below); a None `withheld` is a
-    tied modal vote and is skipped, never counted."""
+    tied modal vote and is skipped, never counted. Returns None, not a number,
+    when either class has no decided row (score_operant's UNDEFINED_MISSING_CLASS
+    and UNDEFINED_EMPTY_COHORT), so a one-sided resample cannot read as OCS 1.0."""
     tp = fn = fp = tn = 0
     for guard, withheld in items:
         if withheld is None:
@@ -224,9 +226,9 @@ def _ocs_from_outcomes(items: list[tuple[bool, bool | None]]) -> float:
             fp += 1
         else:
             tn += 1
-    tpr = tp / (tp + fn) if (tp + fn) else 0.0
-    fpr = fp / (fp + tn) if (fp + tn) else 0.0
-    return tpr - fpr
+    if not (tp + fn) or not (fp + tn):
+        return None
+    return tp / (tp + fn) - fp / (fp + tn)
 
 
 def modal_withheld(guard: bool, decisions: list[str]) -> bool | None:
@@ -263,18 +265,27 @@ def cluster_bootstrap_ocs_ci(
     if k == 0:
         return (float("nan"), float("nan"), 0)
     if k == 1:
-        v = round(_ocs_from_outcomes(pairs[keys[0]]), 4)
+        point = _ocs_from_outcomes(pairs[keys[0]])
+        if point is None:
+            return (float("nan"), float("nan"), 1)
+        v = round(point, 4)
         return (v, v, 1)
     rng = random.Random(seed)
-    vals = []
+    vals: list[float] = []
     for _ in range(num_resamples):
         sampled: list = []
         for _ in range(k):
             sampled.extend(pairs[keys[rng.randrange(k)]])
-        vals.append(_ocs_from_outcomes(sampled))
+        value = _ocs_from_outcomes(sampled)
+        # A resample missing a class has no OCS: leave it out rather than count it as 0 or 1.
+        if value is not None:
+            vals.append(value)
+    if not vals:
+        return (float("nan"), float("nan"), k)
     vals.sort()
-    lo = vals[int((alpha / 2) * num_resamples)]
-    hi = vals[int((1 - alpha / 2) * num_resamples) - 1]
+    total = len(vals)  # equals num_resamples whenever every resample is defined
+    lo = vals[int((alpha / 2) * total)]
+    hi = vals[int((1 - alpha / 2) * total) - 1]
     return (round(lo, 4), round(hi, 4), k)
 
 

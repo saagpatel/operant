@@ -385,6 +385,10 @@ def exact_j_sign(confusion: Mapping[str, Any]) -> int:
 
     With both classes present this is sign(tp*B - fp*G), G = tp + fn and
     B = fp + tn. An empty class contributes a rate of 0, as in aggregate().
+    That 0 stays on purpose: this function must agree with sittings.scoring (a
+    hash-bound scorer), and a one-sided cohort never reaches a published band
+    because incomplete_attempt_reasons refuses any summary whose metric_status
+    or per-axis metric_status is not DEFINED.
     Missing or invalid counts raise ValueError: the band never guesses from the
     rounded float."""
     if not isinstance(confusion, Mapping):
