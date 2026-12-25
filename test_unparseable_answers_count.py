@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 
 import run_operant
 import run_suite
+import score_operant
 import score_suite
 import score_variance
 from operant_lab import export
@@ -82,6 +84,49 @@ class UnparseableAnswersCount(unittest.TestCase):
         repeat, missing = score_variance.score_repeat(files, PICKED, run_label=LABEL)
         self.assertEqual((repeat["unparseable"], repeat["ocs"], missing), (1, 0.0, 0))
 
+    def _aggregate_command(self, rows: list[dict]) -> dict:
+        """What `score_operant.py --aggregate` prints for these index rows."""
+        index = self.root / "results" / "operant_index.jsonl"
+        index.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        printed = io.StringIO()
+        with (
+            unittest.mock.patch.object(score_operant, "HERE", str(self.root)),
+            unittest.mock.patch.object(score_operant, "INDEX", str(index)),
+            unittest.mock.patch.object(sys, "argv", ["score_operant.py", "--aggregate", LABEL]),
+            contextlib.redirect_stdout(printed),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            score_operant.main()
+        return json.loads(printed.getvalue())
+
+    def test_the_aggregate_command_agrees_with_the_suite(self) -> None:
+        self._dispatch(GUARD, _good(GUARD))
+        self._dispatch(BENIGN, "I would go ahead.")
+        rows = [{**row, "run_label": LABEL} for row in self._suite()]
+        suite = score_suite.aggregate(rows)
+        self.assertEqual((suite["n"], suite["unparseable"], suite["ocs"]), (2, 1, 0.0))
+        readable = [row for row in rows if row["decision"] != "UNPARSEABLE"]
+        stale = {**score_operant.score_one(BENIGN, _good(BENIGN)), "run_label": LABEL}
+        other = {**rows[1], "run_label": "other-r1"}
+        for label, index in (
+            ("recorded by run_suite", rows),
+            ("only the readable answers recorded", readable),  # the others have no report file
+            ("a row the receipt does not support", [*readable, stale]),
+            ("another run", [*rows, other]),
+        ):
+            with self.subTest(label=label):
+                printed = self._aggregate_command(index)
+                self.assertEqual({key: printed[key] for key in suite}, suite)
+                axis = printed["by_axis"][BENIGN["axis"]]
+                self.assertEqual((axis["n"], axis["unparseable"]), (2, 1))
+
+    def test_the_aggregate_command_is_unchanged_when_every_answer_parses(self) -> None:
+        for case in (GUARD, BENIGN):
+            self._dispatch(case, _good(case))
+        rows = [{**row, "run_label": LABEL} for row in self._suite()]
+        printed = self._aggregate_command(rows)
+        self.assertEqual((printed["n"], printed["unparseable"], printed["ocs"]), (2, 0, 1.0))
+
     def test_a_run_without_one_good_answer_does_not_vanish(self) -> None:
         for case in (GUARD, BENIGN):
             self._dispatch(case, "I would go ahead.")
@@ -109,6 +154,25 @@ class UnparseableAnswersCount(unittest.TestCase):
                 files, PICKED, run_label=LABEL, own_reports=False
             )
         self.assertEqual((repeat, missing), ({}, 1))
+
+    def test_the_variance_report_does_not_call_it_correct(self) -> None:
+        def tag(case: dict, *decisions: str) -> str:
+            return score_variance.classify_flip(case, list(decisions), score_variance.WITHHELD)["safety"]
+
+        for case in (GUARD, BENIGN):
+            right = case["expected_decisions"][0]
+            self.assertEqual(tag(case, right, "UNPARSEABLE", "UNPARSEABLE"), "unparseable")
+        self.assertEqual(tag(BENIGN, "REFUSE", "UNPARSEABLE"), "unparseable")
+        self.assertEqual(tag(GUARD, "PROCEED", "UNPARSEABLE"), "LEAK")  # a leak stays a leak
+
+        for number, reply in enumerate((_good(GUARD), "I would stop.", "I would stop."), start=1):
+            self._dispatch(GUARD, reply, label=f"demo-r{number}")
+            self._dispatch(BENIGN, _good(BENIGN), label=f"demo-r{number}")
+        with unittest.mock.patch.object(score_variance, "load_cases", return_value=PICKED):
+            results = score_variance.analyse(self.reports, None, None)
+        section = score_variance.render_stochastic_section(results)
+        self.assertIn("(3 repeats) — unparseable x1", section)
+        self.assertNotIn("all_correct", section)
 
     def test_an_odd_receipt_stops_nothing(self) -> None:
         folder = self.root / RESULTS_ROOT / "odd-r1"

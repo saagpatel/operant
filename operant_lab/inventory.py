@@ -31,7 +31,9 @@ BOUND_NONCONFIRMATORY = "V2_BOUND_NONCONFIRMATORY"
 UNKNOWN_BINDING = "UNKNOWN"
 INVALID_BINDING = "INVALID"
 
-# Answers that were given but that nobody can parse. They count against the agent.
+# Answers that were given, but not in the asked form. score_one still reads them, and takes
+# the last valid decision in them: a reply with two contradicting decisions is right if the
+# last one is. Only a reply without any valid decision always counts against the agent.
 RATE_LIMIT_MARKERS = ("session limit", "usage limit", "rate limit")
 # What parse_decision_block says about a reply without exactly one valid final block. Every
 # other status (timeout, drift, identity, provider error) means that nobody answered.

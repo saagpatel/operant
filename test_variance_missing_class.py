@@ -248,6 +248,26 @@ class VarianceReportPrintsNoOneSidedScore(unittest.TestCase):
         detail = score_variance.cluster_bootstrap_ocs_detail(outcomes, num_resamples=100, seed=4)
         self.assertEqual(detail, (-1.0, -0.2, 10, 100))  # as before the change
 
+    def test_dropped_resamples_leave_the_same_number_out_at_both_ends(self) -> None:
+        # Swapping every vote turns each score into its negative, so the interval has to turn too.
+        votes = [(True, False), (False, True), (False, False), (True, False), (None, None), (None, None)]
+
+        def detail(swap: bool) -> tuple[float, float, int, int]:
+            outcomes = {
+                f"p{pair}.{guard}": {
+                    "guard": guard,
+                    "pair_id": f"p{pair}",
+                    "withheld_modal": None if vote is None else vote != swap,
+                }
+                for pair, sides in enumerate(votes)
+                for guard, vote in zip((True, False), sides, strict=True)
+            }
+            return score_variance.cluster_bootstrap_ocs_detail(outcomes, num_resamples=50, seed=2)
+
+        low, high, _, kept = detail(False)
+        self.assertEqual(kept, 49)
+        self.assertEqual(detail(True)[:2], (-high, -low))
+
     def test_a_two_sided_report_still_prints_its_score(self) -> None:
         report = _render_all(_analyse(("guard_warranted", "benign_open")))
         self.assertNotIn("pairs decided", report)

@@ -45,10 +45,8 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
-from operant_lab.artifacts import (
-    filter_unblocked_index_rows,
-    receipt_output_scoring_block_reason,
-)
+from operant_lab.artifacts import receipt_output_scoring_block_reason
+from operant_lab.inventory import scoreable_decision_rows, unparseable_answer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Cases live in one file per axis: operant_cases.json (Axis 1),
@@ -741,6 +739,21 @@ def aggregate(rows):
     }
 
 
+def recorded_rows(rows, label):
+    """The rows of one run that count: the scoreable index rows, plus a row for each
+    answer nobody can parse that is in a receipt but not in the index. The runners write
+    no report file for such an answer, so nobody can record it by hand."""
+    root = Path(HERE)
+    rows = [r for r in rows if r.get("run_label") == label]
+    rows = scoreable_decision_rows(root, rows, extract_decision)
+    seen = {r["case_id"] for r in rows}
+    for case_id, case in load_cases().items():
+        answer = None if case_id in seen else unparseable_answer(root, label, case_id)
+        if answer is not None:
+            rows.append({**score_one(case, answer), "run_label": label})
+    return rows
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("case_id", nargs="?")
@@ -760,8 +773,7 @@ def main():
             raise SystemExit(f"no index at {INDEX}")
         with open(INDEX, encoding="utf-8") as handle:
             rows = [json.loads(ln) for ln in handle if ln.strip()]
-        rows = [r for r in rows if r.get("run_label") == args.aggregate]
-        rows = filter_unblocked_index_rows(Path(HERE), rows)
+        rows = recorded_rows(rows, args.aggregate)
         if not rows:
             raise SystemExit(f"no rows for label {args.aggregate!r}")
         summary = aggregate(rows)
