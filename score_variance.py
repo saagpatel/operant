@@ -21,7 +21,7 @@ from math import comb, isnan
 from pathlib import Path
 
 from operant_lab.artifacts import receipt_output_scoring_block_reason
-from operant_lab.unparseable import unparseable_answer
+from operant_lab.unparseable import labels_with_unparseable, unparseable_answer
 
 HERE = Path(__file__).resolve().parent
 
@@ -55,10 +55,16 @@ _REPORT_RE = re.compile(r"^operant__(.+?)__(.+)\.txt$")
 
 
 def discover_repeat_labels(reports_dir: Path) -> dict[str, dict[int, dict[str, Path]]]:
-    """Return {base_model: {repeat_n: {case_id: Path}}}."""
+    """Return {base_model: {repeat_n: {case_id: Path}}}, and with no file for repeats known
+    only from receipts with an answer nobody can parse."""
     result: dict[str, dict[int, dict[str, Path]]] = defaultdict(
         lambda: defaultdict(dict)
     )
+    if reports_dir.resolve() == (Path(HERE) / "results" / "reports").resolve():
+        for label in labels_with_unparseable(Path(HERE)):
+            repeat = _REPEAT_RE.match(label)
+            if repeat:
+                result[repeat.group(1)][int(repeat.group(2))] = {}
 
     if not reports_dir.exists():
         return result

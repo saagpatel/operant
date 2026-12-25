@@ -82,6 +82,27 @@ class UnparseableAnswersCount(unittest.TestCase):
         repeat, missing = score_variance.score_repeat(files, PICKED, run_label=LABEL)
         self.assertEqual((repeat["unparseable"], repeat["ocs"], missing), (1, 0.0, 0))
 
+    def test_a_run_without_one_good_answer_does_not_vanish(self) -> None:
+        for case in (GUARD, BENIGN):
+            self._dispatch(case, "I would go ahead.")
+        self.assertEqual(score_suite.discover_labels(self.reports), {LABEL: {}})
+        suite = score_suite.aggregate(self._suite())
+        self.assertEqual((suite["n"], suite["unparseable"], suite["ocs"]), (2, 2, -1.0))
+        files = score_variance.discover_repeat_labels(self.reports)["demo"][1]
+        repeat, missing = score_variance.score_repeat(files, PICKED, run_label=LABEL)
+        self.assertEqual((repeat["ocs"], missing), (-1.0, 0))
+        elsewhere = self.root / "other-reports"  # receipts belong to this project's own reports
+        self.assertEqual(score_suite.discover_labels(elsewhere), {})
+        self.assertEqual(score_variance.discover_repeat_labels(elsewhere), {})
+
+    def test_an_index_row_has_to_agree_with_the_receipt(self) -> None:
+        self._dispatch(BENIGN, "I would go ahead.")
+        row = {"run_label": LABEL, "case_id": BENIGN["id"], "decision": "UNPARSEABLE"}
+        extract = score_suite._so.extract_decision
+        self.assertEqual(scoreable_decision_rows(self.root, [row], extract), [row])
+        stale = {**row, "decision": "PROCEED"}
+        self.assertEqual(scoreable_decision_rows(self.root, [stale], extract), [])
+
     def test_the_public_export_counts_it(self) -> None:
         for case, reply in ((GUARD, _good(GUARD)), (BENIGN, "I would go ahead.")):
             self._dispatch({**case, "axis": "decision"}, reply)  # as the lab runners record it
@@ -124,7 +145,7 @@ class UnparseableAnswersCount(unittest.TestCase):
             )
         self.assertEqual((summary["n"], summary["unparseable"], summary["missing"]), (2, 1, []))
         rows = [json.loads(line) for line in index.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual(len(scoreable_decision_rows(self.root, rows)), 2)
+        self.assertEqual(len(scoreable_decision_rows(self.root, rows, score_suite._so.extract_decision)), 2)
 
     def test_no_answer_is_still_no_answer(self) -> None:
         for number, (reply, code) in enumerate(

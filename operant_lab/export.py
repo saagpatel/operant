@@ -209,6 +209,7 @@ def build_evidence_binding(
             ROOT / "operant_lab" / "lineage.py",
             ROOT / "operant_lab" / "public_contract.py",
             ROOT / "operant_lab" / "public_generation.py",
+            ROOT / "operant_lab" / "unparseable.py",
         ]
     )
     private_case_overlays_root = (
@@ -1091,6 +1092,7 @@ def _export_public_artifacts_locked(
         canonical_decision_rows = scoreable_decision_rows(
             receipt_root,
             canonical_decision_rows,
+            _load_score_operant().extract_decision,
         )
         judge_rows = filter_unblocked_index_rows(receipt_root, judge_rows)
         opus_judge_rows = filter_unblocked_index_rows(

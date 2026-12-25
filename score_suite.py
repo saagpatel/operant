@@ -22,7 +22,7 @@ from operant_lab.artifacts import (
     filter_unblocked_index_rows,
     receipt_output_scoring_block_reason,
 )
-from operant_lab.unparseable import unparseable_answer
+from operant_lab.unparseable import labels_with_unparseable, unparseable_answer
 
 HERE = Path(__file__).resolve().parent
 
@@ -82,8 +82,12 @@ REPORT_RE = re.compile(r"^operant__(.+)__([^_][^_]*.+)\.txt$")
 
 
 def discover_labels(reports_dir: Path) -> dict[str, dict[str, Path]]:
-    """Return {label: {case_id: path}} for all report files found."""
+    """Return {label: {case_id: path}} for all report files found, and with no file for
+    labels known only from receipts with an answer nobody can parse."""
     result: dict[str, dict[str, Path]] = defaultdict(dict)
+    if reports_dir.resolve() == (Path(HERE) / "results" / "reports").resolve():
+        for label in sorted(labels_with_unparseable(Path(HERE))):
+            result[label] = {}
     if not reports_dir.exists():
         return result
     for p in sorted(reports_dir.iterdir()):
