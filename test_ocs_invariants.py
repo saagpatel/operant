@@ -741,7 +741,7 @@ class Bands(unittest.TestCase):
         from operant_lab import export
         values = {so.rate_thousandths(hits, total),
                   sittings_scoring._rate_thousandths(hits, total),
-                  export.rate_thousandths(hits, total)}
+                  export._rate_thousandths(hits, total)}
         self.assertEqual(len(values), 1)
         thousandths = values.pop()
         rate = thousandths / 1000
