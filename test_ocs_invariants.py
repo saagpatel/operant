@@ -920,7 +920,7 @@ class PublishGates(unittest.TestCase):
             out, err = io.StringIO(), io.StringIO()
             with (
                 mock.patch.object(so, "INDEX", str(index)),
-                mock.patch.object(so, "filter_unblocked_index_rows", lambda _root, rs: rs),
+                mock.patch.object(so, "scoreable_decision_rows", lambda _root, rs, _read: rs),
                 mock.patch.object(sys, "argv", ["score_operant.py", "--aggregate", "prop"]),
                 contextlib.redirect_stdout(out),
                 contextlib.redirect_stderr(err),

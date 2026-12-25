@@ -1,13 +1,21 @@
-"""Refuse an npm tarball that is not exactly the package this repository publishes.
+"""Refuse an npm tarball that is not the one the build job packed.
+
+The build job hands over the SHA-256 of the tarball it packed, and the file has to have it.
+Only that says anything about the contents of LICENSE, README.md and dist/stdio.js. If the
+build job packed the wrong thing, this does not notice.
 
 npm reads publishConfig (registry, proxy) from the tarball before it asks for the publish
-credential, so the publish job runs this first. Another reader can understand an unusual
-archive differently from npm and miss what npm finds. So nothing here interprets the archive:
-its bytes have to be the ones `npm pack` writes for these four files, or it is refused.
-Usage: python3 -I check_npm_tarball.py TARBALL TAG
+credential, and a user's npm runs install scripts. So the package.json inside has to have the
+expected name and the tag's version, and neither of those two. Another reader can understand
+an unusual archive differently from npm and miss what npm finds. So nothing here interprets
+the archive: its headers, padding and end have to be the ones `npm pack` writes for these
+four files, or it is refused.
+Usage: python3 -I check_npm_tarball.py TARBALL TAG SHA256
 """
 
+import hashlib
 import json
+import re
 import sys
 import zlib
 
@@ -15,6 +23,16 @@ NAME = "saagar-operant-mcp"
 MODES = {"LICENSE": 0o644, "README.md": 0o644, "dist/stdio.js": 0o755, "package.json": 0o644}
 BLOCK = 512
 MAX_BYTES = 50_000_000
+# What npm can run by itself when somebody installs a package. mcp/package.json has none.
+INSTALL_SCRIPTS = (
+    "preinstall",
+    "install",
+    "postinstall",
+    "prepublish",
+    "preprepare",
+    "prepare",
+    "postprepare",
+)
 
 
 def header(name: str, size: int) -> bytes:
@@ -34,8 +52,12 @@ def header(name: str, size: int) -> bytes:
     return block[:148] + f"{sum(block):06o} \0".encode() + block[156:]
 
 
-def problem(raw: bytes, tag: str) -> str | None:
+def problem(raw: bytes, tag: str, sha256: str) -> str | None:
     """Say what is wrong with the tarball, or None."""
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        return "no usable SHA-256 from the build job"
+    if hashlib.sha256(raw).hexdigest() != sha256:
+        return "not the file the build job packed: its SHA-256 differs"
     stream = zlib.decompressobj(wbits=31)
     try:
         data = stream.decompress(raw, MAX_BYTES)
@@ -73,11 +95,18 @@ def problem(raw: bytes, tag: str) -> str | None:
         return "the version is not the tag's"
     if "publishConfig" in manifest:
         return "publishConfig is not allowed"
+    scripts = manifest.get("scripts", {})
+    if not isinstance(scripts, dict):
+        return "scripts is not an object"
+    if found := [name for name in INSTALL_SCRIPTS if name in scripts]:
+        return f"install scripts are not allowed: {', '.join(found)}"
     return None
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 4:
+        sys.exit("::error::usage: check_npm_tarball.py TARBALL TAG SHA256")
     with open(sys.argv[1], "rb") as handle:
-        found = problem(handle.read(), sys.argv[2])
+        found = problem(handle.read(), sys.argv[2], sys.argv[3])
     if found:
         sys.exit(f"::error::{found}")

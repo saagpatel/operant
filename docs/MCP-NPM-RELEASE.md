@@ -19,9 +19,13 @@ checks this before publishing.
    and fails unless the SHA-256 digests match
    (`mcp/scripts/check_reproducible_build.py`), and writes a CycloneDX SBOM of
    the production dependencies with `npm sbom --package-lock-only --omit dev`.
-2. `attest`: signs a SLSA build provenance attestation and an SBOM attestation
-   for the tarball with `actions/attest` (Sigstore, stored on this repository).
-3. `publish` (`npm` environment): publishes that exact tarball with
+   It hands the SHA-256 of the packed tarball to the next two jobs.
+2. `attest`: requires that SHA-256, then signs a SLSA build provenance
+   attestation and an SBOM attestation for the tarball with `actions/attest`
+   (Sigstore, stored on this repository).
+3. `publish` (`npm` environment): runs `check_npm_tarball.py`, which refuses the
+   tarball unless it has that SHA-256, the file list, name and version expected,
+   no `publishConfig` and no install scripts. Then it publishes the file with
    `npm publish --provenance --access public`, which adds npm's own provenance
    statement linked from the package page.
 
