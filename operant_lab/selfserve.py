@@ -466,7 +466,7 @@ def build_summary(
     input_binding: dict[str, Any],
 ) -> dict[str, Any]:
     _validate_input_binding(input_binding, runner.descriptor)
-    ocs = decision.get("ocs", 0.0)
+    ocs = decision["ocs"]  # a missing score must stop here, not read as 0
     band = classify_band(ocs, decision.get("confusion"))
     return {
         "schema": "operant-ocs-report/v2",

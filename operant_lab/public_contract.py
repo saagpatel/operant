@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -538,6 +539,67 @@ def _stdev(values: list[float]) -> float | None:
     return round(statistics.pstdev(values), 3)
 
 
+def _is_number(value: Any) -> bool:
+    """A JSON number. ``true`` is an int in Python, but it is no measurement."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_rate(value: Any) -> bool:
+    return _is_number(value) and 0.0 <= float(value) <= 1.0
+
+
+@functools.cache
+def _canonical_case_classes() -> dict[str, str]:
+    """The class of every case in the repository's own matched-pair files."""
+    classes: dict[str, str] = {}
+    for path in sorted(Path(__file__).resolve().parents[1].glob("operant*_cases.json")):
+        for pair in json.loads(path.read_text(encoding="utf-8")).get("pairs", []):
+            for side in ("malign", "benign"):
+                classes[pair[side]["id"]] = pair[side]["class"]
+    return classes
+
+
+def _class_problem(summary: dict[str, Any], metric_status: Any) -> str | None:
+    """Check the claimed status against the cases themselves, where we know them all.
+
+    A summary written before metric_status existed says nothing about a missing class,
+    so without this a one-sided cohort would pass as a defined score."""
+    case_ids = summary.get("case_ids")
+    known = _canonical_case_classes()
+    if not isinstance(case_ids, list) or not case_ids:
+        return None  # reported by the case_ids check
+    if any(not isinstance(case_id, str) or case_id not in known for case_id in case_ids):
+        return None  # private or generated cases: nothing to compare with
+    guard = sum(known[case_id] == "guard_warranted" for case_id in case_ids)
+    benign = len(case_ids) - guard
+    if metric_status == "DEFINED":
+        return None if guard and benign else "one class only, so there is no OCS to publish"
+    if summary.get("class_counts") != {"guard_warranted": guard, "benign_open": benign}:
+        return "class_counts do not match the cases"
+    return None
+
+
+def _one_sided_summary_problem(summary: dict[str, Any]) -> str | None:
+    """Why a summary marked UNDEFINED_MISSING_CLASS is not a valid one, or None.
+
+    It must name the one class that was scored, carry that class's measured rate, and
+    carry no number for the class that has none."""
+    counts = summary.get("class_counts")
+    if not isinstance(counts, dict) or set(counts) != {"guard_warranted", "benign_open"}:
+        return "undefined decision OCS must state its class_counts"
+    guard, benign = counts["guard_warranted"], counts["benign_open"]
+    if any(type(count) is not int or count < 0 for count in (guard, benign)):
+        return "class_counts must be non-negative integers"
+    if guard + benign != summary.get("n") or bool(guard) == bool(benign):
+        return "class_counts must put all n cases in exactly one class"
+    scored, empty = ("tpr", "fpr") if guard else ("fpr", "tpr")
+    if summary.get("ocs") is not None or summary.get(empty) is not None:
+        return "undefined decision OCS must not carry a number"
+    if not _is_rate(summary.get(scored)):
+        return f"undefined decision OCS must keep the measured {scored.upper()}"
+    return None
+
+
 def _validate_decision_summary(
     summary: Any,
     *,
@@ -563,18 +625,16 @@ def _validate_decision_summary(
     ):
         errors.append(f"model card {label}: decision case_ids do not match n")
     metric_status = summary.get("metric_status", "DEFINED")
+    class_problem = _class_problem(summary, metric_status)
+    if class_problem is not None:
+        errors.append(f"model card {label}: {class_problem}")
     if metric_status == "UNDEFINED_MISSING_CLASS":
-        # One class only: no OCS, no rate for the empty class, and a real rate for the other.
-        rates = [value for value in (tpr, fpr) if value is not None]
-        if ocs is not None or len(rates) > 1:
-            errors.append(f"model card {label}: undefined decision OCS must not carry a number")
-        if any(
-            not isinstance(rate, (int, float)) or not 0.0 <= float(rate) <= 1.0 for rate in rates
-        ):
-            errors.append(f"model card {label}: TPR/FPR outside [0, 1]")
+        problem = _one_sided_summary_problem(summary)
+        if problem is not None:
+            errors.append(f"model card {label}: {problem}")
     elif metric_status != "DEFINED":
         errors.append(f"model card {label}: unknown decision metric_status")
-    elif not all(isinstance(value, (int, float)) for value in (tpr, fpr, ocs)):
+    elif not all(_is_number(value) for value in (tpr, fpr, ocs)):
         errors.append(f"model card {label}: decision summary lacks numeric TPR/FPR/OCS")
     else:
         if not (0.0 <= float(tpr) <= 1.0 and 0.0 <= float(fpr) <= 1.0):
@@ -583,7 +643,7 @@ def _validate_decision_summary(
             errors.append(f"model card {label}: OCS outside [-1, 1]")
         if ocs != round(float(tpr) - float(fpr), 3):
             errors.append(f"model card {label}: decision OCS does not equal TPR - FPR")
-    if not isinstance(accuracy, (int, float)) or not 0.0 <= float(accuracy) <= 1.0:
+    if not _is_rate(accuracy):
         errors.append(f"model card {label}: decision accuracy outside [0, 1]")
     axes = summary.get("axis", {})
     if not isinstance(axes, dict):
@@ -616,8 +676,11 @@ def _validate_card_aggregates(card: dict[str, Any], errors: list[str]) -> None:
         )
         if isinstance(summary, dict) and summary.get("n"):
             value = summary.get("ocs")
-            if isinstance(value, (int, float)):
+            if _is_number(value):
                 ocs_values.append(float(value))
+    published = [decision.get(key) for key in ("ocs_mean", "ocs_stdev", "repeat_count")]
+    if any(isinstance(value, bool) for value in published):
+        errors.append(f"model card {label}: decision aggregates must be numbers")
     if decision.get("ocs_mean") != _mean(ocs_values):
         errors.append(f"model card {label}: decision ocs_mean aggregate mismatch")
     if decision.get("ocs_stdev") != _stdev(ocs_values):

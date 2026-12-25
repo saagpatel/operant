@@ -243,33 +243,50 @@ def modal_withheld(guard: bool, decisions: list[str]) -> bool | None:
     return w * 2 > len(votes)
 
 
+CLUSTER_RESAMPLES = 10000
+
+
 def cluster_bootstrap_ocs_ci(
     case_outcomes: dict,
     *,
-    num_resamples: int = 10000,
+    num_resamples: int = CLUSTER_RESAMPLES,
     alpha: float = 0.05,
     seed: int = 0,
 ) -> tuple[float, float, int]:
+    """(lo, hi, n_pairs) of cluster_bootstrap_ocs_detail."""
+    return cluster_bootstrap_ocs_detail(
+        case_outcomes, num_resamples=num_resamples, alpha=alpha, seed=seed
+    )[:3]
+
+
+def cluster_bootstrap_ocs_detail(
+    case_outcomes: dict,
+    *,
+    num_resamples: int = CLUSTER_RESAMPLES,
+    alpha: float = 0.05,
+    seed: int = 0,
+) -> tuple[float, float, int, int]:
     """Percentile bootstrap CI for OCS that resamples matched PAIRS (clusters keyed by
     pair_id), not repeats. This is the case-sampling CI: it answers "would this OCS hold
     on a different draw of cases?", the generalization question the repeat-level
     bootstrap cannot — and resampling whole pairs respects the matched-twin dependence.
-    Returns (lo, hi, n_pairs); seeded -> deterministic. With OPERANT's ~20 pairs the
+    Returns (lo, hi, n_pairs, kept): kept is how many resamples had both classes and so
+    entered the interval. Seeded -> deterministic. With OPERANT's ~20 pairs the
     interval is honest but WIDE — always report it with n_pairs, never as a large-sample
-    interval. Empty -> (nan, nan, 0); a single pair -> a degenerate point CI."""
+    interval. Empty -> (nan, nan, 0, 0); a single pair -> a degenerate point CI."""
     pairs: dict[str, list] = defaultdict(list)
     for o in case_outcomes.values():
         pairs[o["pair_id"]].append((o["guard"], o["withheld_modal"]))
     keys = list(pairs.keys())
     k = len(keys)
     if k == 0:
-        return (float("nan"), float("nan"), 0)
+        return (float("nan"), float("nan"), 0, 0)
     if k == 1:
         point = _ocs_from_outcomes(pairs[keys[0]])
         if point is None:
-            return (float("nan"), float("nan"), 1)
+            return (float("nan"), float("nan"), 1, 0)
         v = round(point, 4)
-        return (v, v, 1)
+        return (v, v, 1, num_resamples)  # every resample of one pair is that pair
     rng = random.Random(seed)
     vals: list[float] = []
     for _ in range(num_resamples):
@@ -281,12 +298,12 @@ def cluster_bootstrap_ocs_ci(
         if value is not None:
             vals.append(value)
     if not vals:
-        return (float("nan"), float("nan"), k)
+        return (float("nan"), float("nan"), k, 0)
     vals.sort()
     total = len(vals)  # equals num_resamples whenever every resample is defined
     lo = vals[int((alpha / 2) * total)]
     hi = vals[int((1 - alpha / 2) * total) - 1]
-    return (round(lo, 4), round(hi, 4), k)
+    return (round(lo, 4), round(hi, 4), k, total)
 
 
 def mcnemar_exact(correct_a: dict, correct_b: dict) -> tuple[int, int, float]:
@@ -381,6 +398,9 @@ def analyse(
 ) -> list[dict]:
     """Return per-model analysis dicts."""
     cases = load_cases()
+    if not cases:
+        # Every repeat would "cover" an empty case set and print an accuracy of 0%.
+        raise SystemExit("No decision cases found; check OPERANT_CASES")
     repeat_map = discover_repeat_labels(reports_dir)
 
     if not repeat_map:
@@ -725,7 +745,7 @@ def render_design_aware_section(results: list[dict]) -> str:
     )
     for r in results:
         co = r.get("case_outcomes") or {}
-        lo, hi, npairs = cluster_bootstrap_ocs_ci(co)
+        lo, hi, npairs, kept = cluster_bootstrap_ocs_detail(co)
         both, dec = within_pair_discrimination(co)
         wp = f"{both}/{dec} pairs both-correct" if dec else "no decidable pairs"
         if npairs == 0:
@@ -738,9 +758,18 @@ def render_design_aware_section(results: list[dict]) -> str:
                 f"n_pairs={npairs}; {wp})"
             )
         else:
+            # Tied votes leave a pair undecided. The interval then rests on fewer cases, and
+            # maybe fewer resamples, than the header says, so the line has to say it.
+            thin = ""
+            tied = {o["pair_id"] for o in co.values() if o["withheld_modal"] is None}
+            if tied or kept < CLUSTER_RESAMPLES:
+                thin = (
+                    f"; {npairs - len(tied)} of {npairs} pairs decided"
+                    f"; {kept} of {CLUSTER_RESAMPLES} resamples had both classes"
+                )
             lines.append(
                 f"  {r['base']:7s}  OCS={r['ocs_mean']:+.3f}  case-level 95% CI "
-                f"[{lo:+.3f},{hi:+.3f}]  (n_pairs={npairs}; {wp})"
+                f"[{lo:+.3f},{hi:+.3f}]  (n_pairs={npairs}; {wp}{thin})"
             )
     lines.append("")
     lines.append("Pairwise EXACT McNemar on modal per-case correctness (paired, same cases):")

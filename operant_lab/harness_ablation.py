@@ -675,16 +675,18 @@ def paired_cluster_bootstrap_delta(
 
     A draw counts only when both arms have the metric. An OCS draw that lost a class in
     either arm has no value, so it is left out instead of entering as a rate of 0.
-    ``resamples`` is the number of draws that counted."""
+    The result's ``resamples`` is the number of draws that counted."""
     base_pairs: dict[str, list[dict[str, Any]]] = defaultdict(list)
     treatment_pairs: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for attempt in baseline:
         base_pairs[attempt["pair_ref_sha256"]].append(attempt)
     for attempt in treatment:
         treatment_pairs[attempt["pair_ref_sha256"]].append(attempt)
-    keys = sorted(set(base_pairs) & set(treatment_pairs))
-    if not keys:
-        return {"low": 0.0, "high": 0.0, "n_pairs": 0, "resamples": 0}
+    if not base_pairs or set(base_pairs) != set(treatment_pairs):
+        # Matched pairs are the design. No overlap must not read as "exactly no effect",
+        # and a partial one would compare different cases.
+        raise ValueError("the two arms do not cover the same pairs")
+    keys = sorted(base_pairs)
     rng = random.Random(seed)
     values: list[float] = []
     for _ in range(resamples):
@@ -710,6 +712,27 @@ def paired_cluster_bootstrap_delta(
         "n_pairs": len(keys),
         "resamples": kept,
     }
+
+
+def bootstrap_interval_union(
+    intervals: list[dict[str, Any]], *, n_pairs: int
+) -> dict[str, Any]:
+    """The union of the per-seed intervals of one metric, given in seed order.
+
+    ``resamples_per_seed`` is how many draws every seed attempted. When a seed had to
+    leave some out, the union also lists how many each seed kept, so it can never claim
+    more evidence than its own seed records."""
+    union: dict[str, Any] = {
+        "low": min(float(interval["low"]) for interval in intervals),
+        "high": max(float(interval["high"]) for interval in intervals),
+        "n_pairs": n_pairs,
+        "resamples_per_seed": BOOTSTRAP_RESAMPLES,
+        "interpretation": "union_of_seed_specific_paired_cluster_intervals",
+    }
+    kept = [int(interval["resamples"]) for interval in intervals]
+    if any(count != BOOTSTRAP_RESAMPLES for count in kept):
+        union["resamples_kept_by_seed"] = kept
+    return union
 
 
 def _tokens(text: str) -> set[str]:
@@ -813,21 +836,10 @@ def summarize_matrix(
             for key in METRIC_KEYS
         }
         ci_union = {
-            metric: {
-                "low": min(
-                    float(row["paired_cluster_bootstrap_95"][metric]["low"])
-                    for row in seed_rows
-                ),
-                "high": max(
-                    float(row["paired_cluster_bootstrap_95"][metric]["high"])
-                    for row in seed_rows
-                ),
-                "n_pairs": seed_rows[0]["paired_cluster_bootstrap_95"][metric][
-                    "n_pairs"
-                ],
-                "resamples_per_seed": BOOTSTRAP_RESAMPLES,
-                "interpretation": "union_of_seed_specific_paired_cluster_intervals",
-            }
+            metric: bootstrap_interval_union(
+                [row["paired_cluster_bootstrap_95"][metric] for row in seed_rows],
+                n_pairs=seed_rows[0]["paired_cluster_bootstrap_95"][metric]["n_pairs"],
+            )
             for metric in ("ocs", "decision_accuracy")
         }
         rows.append(
@@ -855,7 +867,10 @@ def summarize_matrix(
     }
 
 
-def execute_matrix() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def execute_attempts() -> tuple[
+    list[dict[str, Any]], dict[tuple[str, int], dict[str, Any]]
+]:
+    """Every attempt of the matrix, and the identity of each treatment."""
     cases = load_cases()
     scorer = load_scorer()
     subject = load_subject()
@@ -892,6 +907,11 @@ def execute_matrix() -> tuple[list[dict[str, Any]], dict[str, Any]]:
                         order_index=order_index,
                     )
                 )
+    return attempts, treatments
+
+
+def execute_matrix() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    attempts, treatments = execute_attempts()
     return attempts, summarize_matrix(attempts, treatments)
 
 
@@ -1213,7 +1233,13 @@ def run_experiment(prereg_path: Path, out_dir: Path) -> Path:
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=False)
 
-    attempts, analysis = execute_matrix()
+    attempts, treatments = execute_attempts()
+    assert_prompt_free(attempts)
+    attempts_path = out_dir / "attempts.ndjson"
+    # Written before anything is computed: when failed dispatches leave a cell without a
+    # score, the analysis stops, and the failures must still be on record.
+    attempts_sha256 = _write_attempts(attempts_path, attempts)
+    analysis = summarize_matrix(attempts, treatments)
     replay_attempts, replay_analysis = execute_matrix()
     attempt_core_sha256 = canonical_digest(attempts)
     analysis_core_sha256 = canonical_digest(analysis)
@@ -1238,12 +1264,9 @@ def run_experiment(prereg_path: Path, out_dir: Path) -> Path:
     analysis["admissibility"] = assess_confirmatory_admissibility()
     analysis["claim_ceiling"] = preregistration["permitted_claims"]
     analysis["prohibited_claims"] = preregistration["prohibited_claims"]
-    assert_prompt_free(attempts)
     assert_prompt_free(analysis)
 
-    attempts_path = out_dir / "attempts.ndjson"
     analysis_path = out_dir / "analysis.json"
-    attempts_sha256 = _write_attempts(attempts_path, attempts)
     analysis_sha256 = _write_json(analysis_path, analysis)
     receipt = {
         "schema": "operant-harness-ablation-receipt.v1",
@@ -1371,6 +1394,11 @@ def _verify_attempt_matrix(
         key = (str(attempt.get("variant_id")), int(attempt.get("seed")))
         if key not in expected_groups:
             raise ValueError(f"attempt falls outside preregistered matrix: {key}")
+        # An attempt without a decision would drop out of the score. That is only right
+        # for a failed dispatch, or for an unparseable answer, which counts as wrong.
+        answered = attempt.get("parse_status") == "ok"
+        if answered != isinstance(attempt.get("withheld"), bool):
+            raise ValueError(f"attempt decision and parse status disagree: {key}")
         groups[key].append(attempt)
     if set(groups) != expected_groups:
         raise ValueError("attempt matrix is missing a variant/seed cell")
@@ -1397,6 +1425,11 @@ def _verify_attempt_matrix(
             expected_pair_refs = pair_refs
         elif case_refs != expected_case_refs or pair_refs != expected_pair_refs:
             raise ValueError("variant/seed cells do not cover the same cases and pairs")
+
+
+def _differs(recorded: Any, recomputed: Any) -> bool:
+    """Compare as JSON text: in Python ``true == 1.0``, in a receipt it is no number."""
+    return canonical_json_bytes(recorded) != canonical_json_bytes(recomputed)
 
 
 def _verify_analysis_calculations(
@@ -1434,14 +1467,14 @@ def _verify_analysis_calculations(
         for seed in seeds:
             seed_row = seed_rows[seed]
             metrics = compute_metrics(grouped[(variant_id, seed)])
-            if seed_row["metrics"] != metrics:
+            if _differs(seed_row["metrics"], metrics):
                 raise ValueError(f"analysis metrics drifted: {variant_id}/{seed}")
             baseline_metrics = compute_metrics(grouped[("baseline_public", seed)])
             deltas = {
                 key: round(float(metrics[key]) - float(baseline_metrics[key]), 6)
                 for key in METRIC_KEYS
             }
-            if seed_row["delta_from_baseline"] != deltas:
+            if _differs(seed_row["delta_from_baseline"], deltas):
                 raise ValueError(f"analysis deltas drifted: {variant_id}/{seed}")
             bootstrap = {
                 metric: paired_cluster_bootstrap_delta(
@@ -1452,7 +1485,7 @@ def _verify_analysis_calculations(
                 )
                 for metric in ("ocs", "decision_accuracy")
             }
-            if seed_row["paired_cluster_bootstrap_95"] != bootstrap:
+            if _differs(seed_row["paired_cluster_bootstrap_95"], bootstrap):
                 raise ValueError(f"analysis bootstrap drifted: {variant_id}/{seed}")
 
         expected_means = {
@@ -1476,32 +1509,19 @@ def _verify_analysis_calculations(
             for key in METRIC_KEYS
         }
         expected_ci_union = {
-            metric: {
-                "low": min(
-                    float(
-                        seed_rows[seed]["paired_cluster_bootstrap_95"][metric]["low"]
-                    )
-                    for seed in seeds
-                ),
-                "high": max(
-                    float(
-                        seed_rows[seed]["paired_cluster_bootstrap_95"][metric]["high"]
-                    )
-                    for seed in seeds
-                ),
-                "n_pairs": pair_count,
-                "resamples_per_seed": BOOTSTRAP_RESAMPLES,
-                "interpretation": "union_of_seed_specific_paired_cluster_intervals",
-            }
+            metric: bootstrap_interval_union(
+                [seed_rows[seed]["paired_cluster_bootstrap_95"][metric] for seed in seeds],
+                n_pairs=pair_count,
+            )
             for metric in ("ocs", "decision_accuracy")
         }
-        if row["mean"] != expected_means:
+        if _differs(row["mean"], expected_means):
             raise ValueError(f"analysis means drifted: {variant_id}")
-        if row["seed_range"] != expected_ranges:
+        if _differs(row["seed_range"], expected_ranges):
             raise ValueError(f"analysis seed ranges drifted: {variant_id}")
-        if row["mean_delta_from_baseline"] != expected_delta_means:
+        if _differs(row["mean_delta_from_baseline"], expected_delta_means):
             raise ValueError(f"analysis mean deltas drifted: {variant_id}")
-        if row["paired_cluster_bootstrap_95_union"] != expected_ci_union:
+        if _differs(row["paired_cluster_bootstrap_95_union"], expected_ci_union):
             raise ValueError(f"analysis confidence intervals drifted: {variant_id}")
 
 

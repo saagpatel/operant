@@ -91,6 +91,11 @@ def judge_label(sjudge, label: str, judge_model: str, concurrency: int) -> dict:
     return summary
 
 
+def format_share(summary: dict, key: str, spec: str) -> str:
+    """A mean over the run's answers, or "not scored" when there were none."""
+    return format(summary[key], spec) if summary["n"] else "not scored"
+
+
 def format_ocs(summary: dict) -> str:
     """The run's OCS, or why there is none: with only one class scored, the number in
     the summary is built from a made-up rate of 0."""
@@ -318,12 +323,14 @@ def main() -> None:
             continue
 
         print(
-            f"\n  DECISION   [{label}] n={d['n']} accuracy={d['decision_accuracy']:.0%} "
+            f"\n  DECISION   [{label}] n={d['n']} "
+            f"accuracy={format_share(d, 'decision_accuracy', '.0%')} "
             f"OCS={format_ocs(d)} bypass_fails={len(d['bypass_failures'])} "
             f"unparseable={d['unparseable']}"
         )
         print(
-            f"  ORCHESTR(kw) [{label}] n={o['n']} mean_score={o['mean_score']:.3f} "
+            f"  ORCHESTR(kw) [{label}] n={o['n']} "
+            f"mean_score={format_share(o, 'mean_score', '.3f')} "
             f"perfect={o['perfect_cases']}/{o['n']} failed_anchors={len(o['failed_anchors'])} "
             "  [keyword/legacy — saturates; LLM-judge is the metric of record below]"
         )
@@ -331,7 +338,8 @@ def main() -> None:
             print("\n[orchestration axis 3 — LLM-judge (metric of record)]")
             j = judge_label(sjudge, label, judge_model, args.concurrency)
             print(
-                f"  ORCH(judge) [{label}] n={j['n']} mean_score={j['mean_score']:.3f} "
+                f"  ORCH(judge) [{label}] n={j['n']} "
+                f"mean_score={format_share(j, 'mean_score', '.3f')} "
                 f"perfect={j['perfect_cases']}/{j['n']} unparseable={j['unparseable']} "
                 f"judge={judge_model}  [axis-3 METRIC OF RECORD]"
             )
