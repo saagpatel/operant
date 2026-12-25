@@ -317,6 +317,10 @@ def main() -> None:
         sys.exit(1)
 
     cases = load_cases()
+    if not cases:
+        # Every label would report n=0 with nothing missing.
+        print("No decision cases found; check OPERANT_CASES", file=sys.stderr)
+        sys.exit(1)
     jmeans = orch_judge_means()
 
     summary_rows: list[dict] = []

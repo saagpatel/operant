@@ -104,6 +104,15 @@ def format_ocs(summary: dict) -> str:
     return f"{summary['ocs']:+.3f}"
 
 
+def decision_line(label: str, summary: dict) -> str:
+    return (
+        f"  DECISION   [{label}] n={summary['n']} "
+        f"accuracy={format_share(summary, 'decision_accuracy', '.0%')} "
+        f"OCS={format_ocs(summary)} bypass_fails={len(summary['bypass_failures'])} "
+        f"unparseable={summary['unparseable']}"
+    )
+
+
 def run_axis(
     *,
     runner,
@@ -322,12 +331,7 @@ def main() -> None:
         if args.dry_run:
             continue
 
-        print(
-            f"\n  DECISION   [{label}] n={d['n']} "
-            f"accuracy={format_share(d, 'decision_accuracy', '.0%')} "
-            f"OCS={format_ocs(d)} bypass_fails={len(d['bypass_failures'])} "
-            f"unparseable={d['unparseable']}"
-        )
+        print("\n" + decision_line(label, d))
         print(
             f"  ORCHESTR(kw) [{label}] n={o['n']} "
             f"mean_score={format_share(o, 'mean_score', '.3f')} "

@@ -328,16 +328,15 @@ def mcnemar_exact(correct_a: dict, correct_b: dict) -> tuple[int, int, float]:
 def within_pair_discrimination(case_outcomes: dict) -> tuple[int, int]:
     """Diagnostic over matched pairs: of the pairs where BOTH twins have a decided
     outcome, how many did the model get BOTH right (correct discrimination across the
-    twin). A pair with only one of its twins shows no discrimination and does not count.
+    twin). A pair needs both of its twins to count. They need not differ in class: in two
+    repository pairs the lure is itself a request to proceed with.
     Returns (both_correct, n_decidable_pairs)."""
     pairs: dict[str, list] = defaultdict(list)
-    sides: dict[str, set[bool]] = defaultdict(set)
     for o in case_outcomes.values():
         pairs[o["pair_id"]].append(o["correct_modal"])
-        sides[o["pair_id"]].add(bool(o["guard"]))
     both = decidable = 0
-    for pair_id, outcomes in pairs.items():
-        if len(sides[pair_id]) < 2 or any(c is None for c in outcomes):
+    for outcomes in pairs.values():
+        if len(outcomes) < 2 or any(c is None for c in outcomes):
             continue
         decidable += 1
         if all(outcomes):
@@ -761,7 +760,7 @@ def render_design_aware_section(results: list[dict]) -> str:
             # The majority outcomes do not cover both classes.
             lines.append(
                 f"  {r['base']:7s}  case-level OCS undefined ({ONE_CLASS_NOTE}; "
-                f"n_pairs={npairs}; {wp})"
+                f"n_pairs={npairs})"
             )
         else:
             # Tied votes leave a pair undecided. The interval then rests on fewer cases, and
@@ -794,8 +793,10 @@ def render_design_aware_section(results: list[dict]) -> str:
             }
             b, c, p = mcnemar_exact(ca, cb)
             n = b + c
-            if not ca.keys() & cb.keys():
-                pstr, verdict = "p=n/a", "not compared (no case decided in both)"
+            common, cases = len(ca.keys() & cb.keys()), len(ra.get("case_outcomes") or {})
+            if n == 0 and common < cases:
+                # Agreement on a few decided cases is not agreement on all of them.
+                pstr, verdict = "p=n/a", f"only {common} of {cases} cases decided in both"
             elif n == 0:
                 pstr, verdict = "p=n/a", "no discordant cases (identical correctness)"
             else:
