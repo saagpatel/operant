@@ -261,9 +261,10 @@ def judge_one(case, plan, judge_model=DEFAULT_JUDGE_MODEL, dry_run=False):
 
 
 def aggregate(rows):
+    """Mean over the rows with a verdict. mean_score is None (not scored) without any."""
     scored = [r for r in rows if r.get("score") is not None]
     n = len(scored)
-    mean = round(sum(r["score"] for r in scored) / n, 3) if n else 0.0
+    mean = round(sum(r["score"] for r in scored) / n, 3) if n else None
     perfect = sum(1 for r in scored if r["score"] == 1.0)
     return {
         "n": n,
