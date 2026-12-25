@@ -160,13 +160,19 @@ jobs:
           FILE: dist-npm/saagar-operant-mcp-${{ needs.build.outputs.version }}.tgz
           TAG: ${{ github.ref_name }}
         run: |
-          files="$(printf 'package/%s\n' LICENSE README.md dist/stdio.js package.json)"
-          test "$(tar -tzf "$FILE" | LC_ALL=C sort)" = "$files" || { echo "::error::unexpected files in the package"; exit 1; }
-          tar -xzOf "$FILE" package/package.json | node -e '
+          # Files on disk, not pipes: a tar that fails halfway stops the step here.
+          tar -tzf "$FILE" > "$RUNNER_TEMP/names"
+          tar -tvzf "$FILE" > "$RUNNER_TEMP/details"
+          tar -xzOf "$FILE" package/package.json > "$RUNNER_TEMP/manifest"
+          expected="$(printf 'package/%s\n' LICENSE README.md dist/stdio.js package.json)"
+          plain="$(grep -c '^-' "$RUNNER_TEMP/details" || true)"  # regular files, no links
+          test "$(LC_ALL=C sort "$RUNNER_TEMP/names")" = "$expected" && test "$plain" -eq 4 ||
+            { echo "::error::unexpected files in the package"; exit 1; }
+          node -e '
             const pkg = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
             const ok = pkg.name === "saagar-operant-mcp" && `mcp-v${pkg.version}` === process.env.TAG
               && !Object.hasOwn(pkg, "publishConfig");
-            if (!ok) { console.error("::error::unexpected name, version or publishConfig"); process.exit(1); }'
+            if (!ok) { console.error("::error::unexpected name, version or publishConfig"); process.exit(1); }' < "$RUNNER_TEMP/manifest"
 
       - name: Publish the exact attested tarball
         env:
