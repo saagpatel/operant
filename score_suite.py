@@ -22,7 +22,7 @@ from operant_lab.artifacts import (
     filter_unblocked_index_rows,
     receipt_output_scoring_block_reason,
 )
-from operant_lab.unparseable import labels_with_unparseable, unparseable_answer
+from operant_lab.inventory import labels_with_unparseable, unparseable_answer
 
 HERE = Path(__file__).resolve().parent
 
@@ -81,12 +81,17 @@ REPORT_RE = re.compile(r"^operant__(.+)__([^_][^_]*.+)\.txt$")
 #  case_id = everything after the last __ (may contain dots, no __)
 
 
+def is_own(reports_dir: Path) -> bool:
+    """Whether this is the folder this project's runners write to, next to its receipts."""
+    return reports_dir.resolve() == (HERE / "results" / "reports").resolve()
+
+
 def discover_labels(reports_dir: Path) -> dict[str, dict[str, Path]]:
     """Return {label: {case_id: path}} for all report files found, and with no file for
     labels known only from receipts with an answer nobody can parse."""
     result: dict[str, dict[str, Path]] = defaultdict(dict)
-    if reports_dir.resolve() == (Path(HERE) / "results" / "reports").resolve():
-        for label in sorted(labels_with_unparseable(Path(HERE))):
+    if is_own(reports_dir):
+        for label in sorted(labels_with_unparseable(HERE)):
             result[label] = {}
     if not reports_dir.exists():
         return result
@@ -108,13 +113,15 @@ def score_label(
     label_files: dict[str, Path],
     cases: dict,
     record: bool,
+    own_reports: bool = True,
 ) -> tuple[list[dict], int]:
-    """Score all report files for a label. Returns (rows, missing_count)."""
+    """Score all report files for a label. Returns (rows, missing_count). Reports from
+    another folder are not mixed with answers from this project's receipts."""
     rows: list[dict] = []
     missing = 0
 
     for case_id, case in cases.items():
-        report_text = unparseable_answer(HERE, label, case_id)
+        report_text = unparseable_answer(HERE, label, case_id) if own_reports else None
         if report_text is None:
             if case_id not in label_files:
                 missing += 1
@@ -329,7 +336,9 @@ def main() -> None:
     summary_rows: list[dict] = []
     for label in selected_labels:
         label_files = all_labels[label]
-        rows, missing = score_label(label, label_files, cases, record=args.record)
+        rows, missing = score_label(
+            label, label_files, cases, record=args.record, own_reports=is_own(reports_dir)
+        )
         srow = build_row(label, rows, missing)
         jm = jmeans.get(label)
         srow["orch_judge"] = f"{jm[0]:.3f}" if jm else "-"

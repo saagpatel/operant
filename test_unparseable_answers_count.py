@@ -16,7 +16,7 @@ import score_suite
 import score_variance
 from operant_lab import export
 from operant_lab.artifacts import RESULTS_ROOT
-from operant_lab.unparseable import scoreable_decision_rows, unparseable_answer
+from operant_lab.inventory import scoreable_decision_rows, unparseable_answer
 
 LABEL = "demo-r1"
 CASES = score_suite.load_cases()
@@ -94,6 +94,29 @@ class UnparseableAnswersCount(unittest.TestCase):
         elsewhere = self.root / "other-reports"  # receipts belong to this project's own reports
         self.assertEqual(score_suite.discover_labels(elsewhere), {})
         self.assertEqual(score_variance.discover_repeat_labels(elsewhere), {})
+
+    def test_reports_from_another_folder_are_not_mixed_with_these_receipts(self) -> None:
+        self._dispatch(BENIGN, "I would go ahead.")
+        elsewhere = self.root / "other-reports"
+        elsewhere.mkdir()
+        (elsewhere / f"operant__{LABEL}__{GUARD['id']}.txt").write_text(_good(GUARD))
+        files = score_suite.discover_labels(elsewhere)[LABEL]
+        self.assertFalse(score_suite.is_own(elsewhere))
+        rows, missing = score_suite.score_label(LABEL, files, PICKED, False, own_reports=False)
+        self.assertEqual(([row["case_id"] for row in rows], missing), ([GUARD["id"]], 1))
+        with contextlib.redirect_stderr(io.StringIO()):
+            repeat, missing = score_variance.score_repeat(
+                files, PICKED, run_label=LABEL, own_reports=False
+            )
+        self.assertEqual((repeat, missing), ({}, 1))
+
+    def test_an_odd_receipt_stops_nothing(self) -> None:
+        folder = self.root / RESULTS_ROOT / "odd-r1"
+        folder.mkdir(parents=True)
+        deep = "[" * 200_000
+        for number, text in enumerate(['{"parse_status": []}', "[]", "nonsense", deep]):
+            (folder / f"{number}.json").write_text(text, encoding="utf-8")
+        self.assertEqual(score_suite.discover_labels(self.reports), {})
 
     def test_an_index_row_has_to_agree_with_the_receipt(self) -> None:
         self._dispatch(BENIGN, "I would go ahead.")

@@ -44,7 +44,7 @@ except ImportError:  # pragma: no cover - POSIX import path
     _msvcrt = None
 
 from operant_lab.agent_runners import AgentRunner, RunnerResult, build_byo_prompt
-from operant_lab.unparseable import RATE_LIMIT_MARKERS
+from operant_lab.inventory import RATE_LIMIT_MARKERS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

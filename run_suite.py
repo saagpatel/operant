@@ -46,14 +46,13 @@ from operant_lab.artifacts import (
     receipt_output_scoring_block_reason,
     resolve_evaluation_role,
 )
-from operant_lab.unparseable import RATE_LIMIT_MARKERS, unparseable_answer
+from operant_lab.inventory import RATE_LIMIT_MARKERS, unparseable_answer
 
 HERE = Path(__file__).resolve().parent
 REPORTS = HERE / "results" / "reports"
 DECISION_INDEX = HERE / "results" / "operant_index.jsonl"
 ORCH_INDEX = HERE / "results" / "operant_orchestration_index.jsonl"
 
-# Markers that mean a dispatch did not return a real answer (rate-limit / empty).
 
 
 def _load(name: str):

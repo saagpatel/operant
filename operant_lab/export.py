@@ -23,6 +23,8 @@ from .inventory import (
     UNKNOWN_BINDING,
     inventory_runs,
     load_decision_cases,
+    scoreable_decision_rows,
+    unparseable_answer,
 )
 from .lineage import (
     lineage_checkpoint,
@@ -36,7 +38,6 @@ from .public_generation import (
     write_json_atomic,
     write_text_atomic,
 )
-from .unparseable import scoreable_decision_rows, unparseable_answer
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -209,7 +210,6 @@ def build_evidence_binding(
             ROOT / "operant_lab" / "lineage.py",
             ROOT / "operant_lab" / "public_contract.py",
             ROOT / "operant_lab" / "public_generation.py",
-            ROOT / "operant_lab" / "unparseable.py",
         ]
     )
     private_case_overlays_root = (
