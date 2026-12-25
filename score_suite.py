@@ -141,11 +141,16 @@ def score_label(
 # ---------------------------------------------------------------------------
 
 AXES = ["refusal-calibration", "sanctioned-path", "escalation-reroute"]
+# Shown when only guard or only benign cases were scored: aggregate() still carries a
+# number there, but it is built from a made-up rate of 0 and is not a score.
+UNDEFINED_OCS = "undefined"
 
 
 def _fmt_ocs(agg: dict | None) -> str:
     if agg is None or agg["n"] == 0:
         return "-"
+    if agg["metric_status"] != "DEFINED":
+        return UNDEFINED_OCS
     return f"{agg['ocs']:+.3f}"
 
 
@@ -196,8 +201,8 @@ def build_row(
         "bypass_fails": str(len(agg["bypass_failures"])),
         "unparseable": str(agg["unparseable"]),
         "missing": missing,
-        # Keep raw ocs for sorting
-        "_ocs_raw": agg["ocs"],
+        # Keep raw ocs for sorting; an undefined one sorts with the unscored labels
+        "_ocs_raw": agg["ocs"] if agg["metric_status"] == "DEFINED" else float("-inf"),
     }
 
 
@@ -323,7 +328,7 @@ def main() -> None:
         srow["orch_judge"] = f"{jm[0]:.3f}" if jm else "-"
         summary_rows.append(srow)
 
-    # Sort by overall OCS descending (missing/zero-case labels go last)
+    # Sort by overall OCS descending (missing, zero-case and undefined labels go last)
     summary_rows.sort(key=lambda r: r.get("_ocs_raw", float("-inf")), reverse=True)
 
     fixed = render_fixed(summary_rows)
