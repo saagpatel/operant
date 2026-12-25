@@ -131,7 +131,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .node-version
+          sparse-checkout: |
+            /.node-version
+            /check_npm_tarball.py
           sparse-checkout-cone-mode: false
 
       - name: Set up Node
@@ -152,6 +154,14 @@ jobs:
         with:
           name: dist-npm
           path: dist-npm/
+
+      # npm reads publishConfig from the tarball before it asks for the publish credential,
+      # and it could name another registry or proxy. So check the file as data first.
+      - name: Require exactly this package and version
+        env:
+          FILE: dist-npm/saagar-operant-mcp-${{ needs.build.outputs.version }}.tgz
+          TAG: ${{ github.ref_name }}
+        run: python3 -I check_npm_tarball.py "$FILE" "$TAG"
 
       - name: Publish the exact attested tarball
         env:
