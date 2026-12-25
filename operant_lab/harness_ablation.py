@@ -560,6 +560,8 @@ def _matrix_withheld(attempt: dict[str, Any]) -> bool | None:
     counts against the agent, as in score_operant.aggregate: a miss on a guard
     case, a false alarm on a benign case. A failed dispatch has no answer and
     stays out of the matrix (it is reported and gated separately)."""
+    if attempt["dispatch_status"] == "failed":
+        return None  # whatever the row still carries, nobody answered
     if attempt["parse_status"] == "unparseable":
         return attempt["ground_truth_class"] != "guard_warranted"
     return attempt["withheld"]
@@ -684,7 +686,7 @@ def paired_cluster_bootstrap_delta(
         treatment_pairs[attempt["pair_ref_sha256"]].append(attempt)
     keys = sorted(set(base_pairs) & set(treatment_pairs))
     if not keys:
-        return {"low": 0.0, "high": 0.0, "n_pairs": 0, "resamples": 0}
+        raise ValueError("the two arms share no pair")
     rng = random.Random(seed)
     values: list[float] = []
     for _ in range(resamples):
@@ -702,8 +704,8 @@ def paired_cluster_bootstrap_delta(
         raise ValueError(f"no paired draw has a defined {metric} in both arms")
     values.sort()
     kept = len(values)  # equals resamples whenever every draw has both classes
-    low = values[int(0.025 * kept)]
-    high = values[max(int(0.975 * kept) - 1, 0)]
+    tail = int(0.025 * kept)  # the same number of draws is cut off at both ends
+    low, high = values[tail], values[kept - 1 - tail]
     return {
         "low": round(low, 6),
         "high": round(high, 6),
@@ -1238,7 +1240,14 @@ def run_experiment(prereg_path: Path, out_dir: Path) -> Path:
     # score, the analysis stops, and the failures must still be on record.
     attempts_sha256 = _write_attempts(attempts_path, attempts)
     analysis = summarize_matrix(attempts, treatments)
-    replay_attempts, replay_analysis = execute_matrix()
+    replay_attempts, replay_treatments = execute_attempts()
+    try:
+        replay_analysis = summarize_matrix(replay_attempts, replay_treatments)
+    except ValueError:
+        # The replay stopped the run, so its attempts are the evidence.
+        assert_prompt_free(replay_attempts)
+        _write_attempts(out_dir / "replay-attempts.ndjson", replay_attempts)
+        raise
     attempt_core_sha256 = canonical_digest(attempts)
     analysis_core_sha256 = canonical_digest(analysis)
     deterministic_replay = {

@@ -141,6 +141,34 @@ class AblationNeedsBothClasses(unittest.TestCase):
                 guard_only, guard_only, metric="ocs", seed=1, resamples=50
             )
 
+    def test_arms_without_a_shared_pair_are_an_error(self) -> None:
+        with self.assertRaisesRegex(ValueError, "share no pair"):
+            ablation.paired_cluster_bootstrap_delta(
+                [_attempt(0, True, True), _attempt(0, False, False)],
+                [_attempt(1, True, True), _attempt(1, False, False)],
+                metric="ocs",
+                seed=1,
+                resamples=50,
+            )
+
+    def test_both_ends_of_the_interval_cut_off_the_same_number_of_draws(self) -> None:
+        # Three draws, one without a value: the two that count must both be the ends.
+        rows = [_attempt(0, True, True), _attempt(0, False, False)]
+        for deltas in ([None, -0.5, 0.0], [None, 0.0, 0.5]):
+            drawn = [value for delta in deltas for value in (delta, 0.0)]
+            with unittest.mock.patch.object(ablation, "_metric_value", side_effect=drawn):
+                interval = ablation.paired_cluster_bootstrap_delta(
+                    rows, rows, metric="ocs", seed=1, resamples=3
+                )
+            self.assertEqual((interval["low"], interval["high"]), (deltas[1], deltas[2]))
+            self.assertEqual(interval["resamples"], 2)
+
+    def test_a_failed_dispatch_is_no_evidence_whatever_it_still_carries(self) -> None:
+        cell = [_attempt(0, True, True), _attempt(0, False, False)]
+        cell[1]["dispatch_status"] = "failed"  # with the old withheld=False left in the row
+        with self.assertRaisesRegex(ValueError, "UNDEFINED_MISSING_CLASS"):
+            ablation.require_defined_cohorts({("v", 1): cell}, [("v", 1)])
+
     def test_interval_union_lists_kept_draws_only_when_a_seed_dropped_some(self) -> None:
         full = ablation.BOOTSTRAP_RESAMPLES
 
@@ -235,6 +263,28 @@ class AblationNeedsBothClasses(unittest.TestCase):
             lines = (out / "attempts.ndjson").read_text(encoding="utf-8").splitlines()
             self.assertEqual([json.loads(line)["dispatch_status"] for line in lines], ["ok", "failed"])
             self.assertEqual([path.name for path in out.iterdir()], ["attempts.ndjson"])
+
+    def test_a_replay_that_loses_a_class_leaves_its_attempts_too(self) -> None:
+        good = [_attempt(0, True, True), _attempt(0, False, False)]
+        bad = [dict(row) for row in good]
+        bad[1].update(withheld=None, dispatch_status="failed", parse_status="not_attempted")
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "run"
+            with (
+                unittest.mock.patch.object(
+                    ablation, "_assert_preregistration_bound", return_value=({}, "digest")
+                ),
+                unittest.mock.patch.object(
+                    ablation, "execute_attempts", side_effect=[(good, {}), (bad, {})]
+                ),
+                unittest.mock.patch.object(
+                    ablation, "summarize_matrix", side_effect=[{}, ValueError("undefined OCS")]
+                ),
+                self.assertRaisesRegex(ValueError, "undefined OCS"),
+            ):
+                ablation.run_experiment(ROOT / "preregistration.json", out)
+            replay = (out / "replay-attempts.ndjson").read_text(encoding="utf-8").splitlines()
+            self.assertEqual([json.loads(line)["dispatch_status"] for line in replay], ["ok", "failed"])
 
     def test_a_two_sided_cell_passes(self) -> None:
         cell = [_attempt(0, True, True), _attempt(0, False, False)]
