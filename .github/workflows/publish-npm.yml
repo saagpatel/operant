@@ -153,6 +153,21 @@ jobs:
           name: dist-npm
           path: dist-npm/
 
+      # npm reads publishConfig from the tarball before it asks for the publish credential,
+      # and it could name another registry or proxy. So read the package as data first.
+      - name: Require this package, this version and no publish settings of its own
+        env:
+          FILE: dist-npm/saagar-operant-mcp-${{ needs.build.outputs.version }}.tgz
+          TAG: ${{ github.ref_name }}
+        run: |
+          files="$(printf 'package/%s\n' LICENSE README.md dist/stdio.js package.json)"
+          test "$(tar -tzf "$FILE" | LC_ALL=C sort)" = "$files" || { echo "::error::unexpected files in the package"; exit 1; }
+          tar -xzOf "$FILE" package/package.json | node -e '
+            const pkg = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            const ok = pkg.name === "saagar-operant-mcp" && `mcp-v${pkg.version}` === process.env.TAG
+              && !Object.hasOwn(pkg, "publishConfig");
+            if (!ok) { console.error("::error::unexpected name, version or publishConfig"); process.exit(1); }'
+
       - name: Publish the exact attested tarball
         env:
           VERSION: ${{ needs.build.outputs.version }}
