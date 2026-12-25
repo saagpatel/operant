@@ -301,8 +301,8 @@ def cluster_bootstrap_ocs_detail(
         return (float("nan"), float("nan"), k, 0)
     vals.sort()
     total = len(vals)  # equals num_resamples whenever every resample is defined
-    lo = vals[int((alpha / 2) * total)]
-    hi = vals[int((1 - alpha / 2) * total) - 1]
+    tail = int((alpha / 2) * total)  # the same number of resamples is cut off at both ends
+    lo, hi = vals[tail], vals[total - 1 - tail]
     return (round(lo, 4), round(hi, 4), k, total)
 
 
