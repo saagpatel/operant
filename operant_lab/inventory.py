@@ -21,6 +21,7 @@ from .artifacts import (
     validate_run_manifest_v7,
     validate_run_manifest_v8,
 )
+from .unparseable import unparseable_answer
 
 ROOT = Path(__file__).resolve().parents[1]
 BOUND_NONCONFIRMATORY = "V2_BOUND_NONCONFIRMATORY"
@@ -134,10 +135,10 @@ def _decision_score_outcome(
         require_receipt=True,
     )
     if block_reason:
-        return block_reason
-    parse_status = str(run_data.get("parse_status") or "unknown")
-    if parse_status != "ok":
-        return f"parse:{parse_status}"
+        # An answer nobody can parse is scored all the same. Everything else stops here.
+        label, case_id = str(manifest.get("run_label")), str(manifest.get("case_id"))
+        if unparseable_answer(root, label, case_id) is None:
+            return block_reason
     if case is None:
         return "unscored:unknown-case"
     final_answer = run_data.get("final_answer")

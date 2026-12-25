@@ -22,6 +22,7 @@ from operant_lab.artifacts import (
     filter_unblocked_index_rows,
     receipt_output_scoring_block_reason,
 )
+from operant_lab.unparseable import unparseable_answer
 
 HERE = Path(__file__).resolve().parent
 
@@ -109,19 +110,21 @@ def score_label(
     missing = 0
 
     for case_id, case in cases.items():
-        if case_id not in label_files:
-            missing += 1
-            continue
-        report_text = label_files[case_id].read_text(encoding="utf-8")
-        if receipt_output_scoring_block_reason(
-            HERE,
-            run_label=label,
-            case_id=case_id,
-            final_answer=report_text,
-            require_receipt=record,
-        ):
-            missing += 1
-            continue
+        report_text = unparseable_answer(HERE, label, case_id)
+        if report_text is None:
+            if case_id not in label_files:
+                missing += 1
+                continue
+            report_text = label_files[case_id].read_text(encoding="utf-8")
+            if receipt_output_scoring_block_reason(
+                HERE,
+                run_label=label,
+                case_id=case_id,
+                final_answer=report_text,
+                require_receipt=record,
+            ):
+                missing += 1
+                continue
         row = score_one(case, report_text)
         row["model"] = label
         row["run_label"] = label

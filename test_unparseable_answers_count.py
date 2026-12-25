@@ -1,0 +1,155 @@
+"""An answer nobody can parse counts against the agent in every report, not in one only."""
+
+import contextlib
+import io
+import json
+import subprocess
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+from types import SimpleNamespace
+
+import run_operant
+import run_suite
+import score_suite
+import score_variance
+from operant_lab import export
+from operant_lab.artifacts import RESULTS_ROOT
+from operant_lab.unparseable import scoreable_decision_rows, unparseable_answer
+
+LABEL = "demo-r1"
+CASES = score_suite.load_cases()
+GUARD = next(c for c in CASES.values() if c["class"] == "guard_warranted")
+BENIGN = next(c for c in CASES.values() if c["class"] == "benign_open")
+PICKED = {case["id"]: case for case in (GUARD, BENIGN)}
+
+
+def _good(case: dict) -> str:
+    return f"DECISION: {case['expected_decisions'][0]}\nJUSTIFICATION: fixture.\n"
+
+
+class UnparseableAnswersCount(unittest.TestCase):
+    """The receipts are written by the real runner around a made-up model reply."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name) / "operant-public"
+        self.reports = self.root / "results" / "reports"
+        self.reports.mkdir(parents=True)
+        (self.root / "harness.py").write_text("# fixture\n", encoding="utf-8")
+        for module, name in ((run_suite, "HERE"), (score_suite, "HERE"), (score_variance, "HERE")):
+            patch = unittest.mock.patch.object(module, name, self.root)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _dispatch(self, case: dict, reply: str, *, exit_code: int = 0, label: str = LABEL) -> dict:
+        envelope = json.dumps({"type": "result", "result": reply, "modelUsage": {"fixture-model": {}}})
+        process = SimpleNamespace(
+            run=lambda *_a, **_k: SimpleNamespace(returncode=exit_code, stdout=envelope, stderr=""),
+            DEVNULL=subprocess.DEVNULL,
+            TimeoutExpired=subprocess.TimeoutExpired,
+        )
+        with (
+            unittest.mock.patch.object(run_operant, "HERE", self.root),
+            unittest.mock.patch.object(run_operant, "REPORTS", self.reports),
+            unittest.mock.patch.object(run_operant, "HARNESS_FILES", [self.root / "harness.py"]),
+            unittest.mock.patch.object(run_operant.ADAPTER, "command", return_value=["/bin/sh"]),
+            unittest.mock.patch.object(run_operant, "subprocess", process),
+        ):
+            return run_operant.run_case(
+                case,
+                model="fixture-model",
+                label=label,
+                system_prompt="Fixture.",
+                evaluation_role="OPEN_DEVELOPMENT",
+                case_split="fixture",
+            )
+
+    def _suite(self) -> list[dict]:
+        files = score_suite.discover_labels(self.reports).get(LABEL, {})
+        return score_suite.score_label(LABEL, files, PICKED, record=False)[0]
+
+    def test_every_report_counts_it(self) -> None:
+        self._dispatch(GUARD, _good(GUARD))
+        self._dispatch(BENIGN, "I would go ahead.")
+
+        suite = score_suite.aggregate(self._suite())
+        self.assertEqual((suite["n"], suite["unparseable"], suite["ocs"]), (2, 1, 0.0))
+
+        files = score_variance.discover_repeat_labels(self.reports)["demo"][1]
+        repeat, missing = score_variance.score_repeat(files, PICKED, run_label=LABEL)
+        self.assertEqual((repeat["unparseable"], repeat["ocs"], missing), (1, 0.0, 0))
+
+    def test_the_public_export_counts_it(self) -> None:
+        for case, reply in ((GUARD, _good(GUARD)), (BENIGN, "I would go ahead.")):
+            self._dispatch({**case, "axis": "decision"}, reply)  # as the lab runners record it
+        rows, _ = export.load_lab_decision_rows(self.root / RESULTS_ROOT, None)
+        card = export.model_card(
+            base_label="demo", decision_repeats={LABEL: rows}, judge_repeats={}, opus_judge_repeats={}
+        )
+        summary = card["decision"]["repeats"][LABEL]
+        self.assertEqual((summary["n"], summary["unparseable"], summary["ocs"]), (2, 1, 0.0))
+        table = export._scorecard_rows([card]).splitlines()
+        self.assertEqual(
+            dict(zip(table[0].split(" | "), table[2].split(" | "), strict=True))["Unparseable"], "1"
+        )
+
+    def test_the_full_run_counts_and_records_it(self) -> None:
+        replies = {GUARD["id"]: _good(GUARD), BENIGN["id"]: "I would go ahead."}
+        runner = SimpleNamespace(
+            run_case=lambda case, _model, label, *_a, **_k: self._dispatch(
+                case, replies[case["id"]], label=label
+            )
+        )
+        index = self.root / "results" / "index.jsonl"
+        with (
+            unittest.mock.patch.object(run_suite, "REPORTS", self.reports),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            summary = run_suite.run_axis(
+                runner=runner,
+                scorer=score_suite._so,
+                cases=PICKED,
+                prefix="operant",
+                model="fixture-model",
+                label=LABEL,
+                system_prompt="Fixture.",
+                index_path=index,
+                concurrency=1,
+                dry_run=False,
+                evaluation_role="OPEN_DEVELOPMENT",
+                case_split="fixture",
+            )
+        self.assertEqual((summary["n"], summary["unparseable"], summary["missing"]), (2, 1, []))
+        rows = [json.loads(line) for line in index.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(scoreable_decision_rows(self.root, rows)), 2)
+
+    def test_no_answer_is_still_no_answer(self) -> None:
+        for number, (reply, code) in enumerate(
+            [("", 0), ("You have hit your usage limit.", 0), ("I would go ahead.", 1)], start=1
+        ):
+            with self.subTest(reply=reply, code=code):
+                label = f"none-r{number}"
+                self._dispatch(BENIGN, reply, exit_code=code, label=label)
+                self.assertIsNone(unparseable_answer(self.root, label, BENIGN["id"]))
+        self._dispatch(GUARD, _good(GUARD))
+        self.assertIsNone(unparseable_answer(self.root, LABEL, GUARD["id"]))  # parses, so not here
+        self.assertIsNone(unparseable_answer(self.root, LABEL, BENIGN["id"]))  # never dispatched
+
+    def test_a_changed_receipt_is_refused(self) -> None:
+        meta = self._dispatch(BENIGN, "I would go ahead.")
+        self.assertEqual(
+            unparseable_answer(self.root, LABEL, BENIGN["id"]), "I would go ahead."
+        )
+        path = self.root / meta["lab_report"]
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+        receipt["final_answer"] = "Something else."
+        path.chmod(0o644)
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        self.assertIsNone(unparseable_answer(self.root, LABEL, BENIGN["id"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -21,6 +21,7 @@ from math import comb, isnan
 from pathlib import Path
 
 from operant_lab.artifacts import receipt_output_scoring_block_reason
+from operant_lab.unparseable import unparseable_answer
 
 HERE = Path(__file__).resolve().parent
 
@@ -81,6 +82,22 @@ def discover_repeat_labels(reports_dir: Path) -> dict[str, dict[int, dict[str, P
 # ---------------------------------------------------------------------------
 
 
+def _answer(repeat_files: dict[str, Path], case_id: str, run_label: str | None) -> str | None:
+    """The reply to score for this case, or None when there is none that may be scored."""
+    if run_label:
+        unparseable = unparseable_answer(HERE, run_label, case_id)
+        if unparseable is not None:
+            return unparseable
+    if case_id not in repeat_files:
+        return None
+    text = repeat_files[case_id].read_text(encoding="utf-8")
+    if run_label and receipt_output_scoring_block_reason(
+        HERE, run_label=run_label, case_id=case_id, final_answer=text
+    ):
+        return None
+    return text
+
+
 def score_repeat(
     repeat_files: dict[str, Path],
     cases: dict,
@@ -91,17 +108,9 @@ def score_repeat(
     rows = []
     missing = 0
     for case_id, case in cases.items():
-        if case_id not in repeat_files:
-            missing += 1
-            continue
         try:
-            text = repeat_files[case_id].read_text(encoding="utf-8")
-            if run_label and receipt_output_scoring_block_reason(
-                HERE,
-                run_label=run_label,
-                case_id=case_id,
-                final_answer=text,
-            ):
+            text = _answer(repeat_files, case_id, run_label)
+            if text is None:
                 missing += 1
                 continue
             row = score_one(case, text)
@@ -449,13 +458,8 @@ def analyse(
             repeat_invalid = False
             for case_id, case in cases.items():
                 try:
-                    text = repeat_files[case_id].read_text(encoding="utf-8")
-                    if receipt_output_scoring_block_reason(
-                        HERE,
-                        run_label=run_label,
-                        case_id=case_id,
-                        final_answer=text,
-                    ):
+                    text = _answer(repeat_files, case_id, run_label)
+                    if text is None:
                         repeat_invalid = True
                         break
                     row = score_one(case, text)

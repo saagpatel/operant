@@ -1508,7 +1508,11 @@ class ExecutionBindingTests(unittest.TestCase):
                 for node in ast.walk(tree)
                 if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id == "filter_unblocked_index_rows"
+                and node.func.id
+                in {
+                    "filter_unblocked_index_rows",
+                    "scoreable_decision_rows",  # the same filter, minus unparseable answers
+                }
             ]
             self.assertGreaterEqual(len(calls), minimum, filename)
 

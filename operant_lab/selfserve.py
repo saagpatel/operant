@@ -44,11 +44,10 @@ except ImportError:  # pragma: no cover - POSIX import path
     _msvcrt = None
 
 from operant_lab.agent_runners import AgentRunner, RunnerResult, build_byo_prompt
+from operant_lab.unparseable import RATE_LIMIT_MARKERS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# A dispatch returned no real answer when these appear (mirrors run_suite.py).
-RATE_LIMIT_MARKERS = ("session limit", "usage limit", "rate limit")
 # Rejection reasons reported under "Rate-limited / empty dispatches".
 RATE_LIMITED_REASONS = frozenset({"empty_answer", "rate_limited_answer"})
 
