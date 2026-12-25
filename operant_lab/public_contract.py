@@ -557,6 +557,9 @@ def _one_sided_summary_problem(summary: dict[str, Any]) -> str | None:
     rate = summary.get(scored)
     if type(rate) not in (int, float) or not 0 <= rate <= 1:
         return f"undefined decision OCS must keep the measured {scored.upper()}"
+    cases = guard + benign
+    if abs(round(rate * cases) / cases - rate) > 0.001:  # rates are published in thousandths
+        return f"no number of hits in {cases} cases gives this {scored.upper()}"
     return None
 
 
@@ -591,6 +594,8 @@ def _validate_decision_summary(
             errors.append(f"model card {label}: {problem}")
     elif metric_status != "DEFINED":
         errors.append(f"model card {label}: unknown decision metric_status")
+    elif "class_counts" in summary:
+        errors.append(f"model card {label}: class_counts belong to an undefined OCS only")
     elif not all(isinstance(value, (int, float)) for value in (tpr, fpr, ocs)):
         errors.append(f"model card {label}: decision summary lacks numeric TPR/FPR/OCS")
     else:

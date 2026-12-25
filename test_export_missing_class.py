@@ -97,6 +97,36 @@ class ExportPublishesNoOneSidedScore(unittest.TestCase):
                     del card["decision"]["repeats"]["demo-r1"][key]
                     self.assertNotEqual(self._contract_errors(card), [])
 
+    def test_public_contract_refuses_a_defined_score_beside_class_counts(self) -> None:
+        for status in ({}, {"metric_status": "DEFINED"}):
+            card = self._card({"demo-r1": self._rows("guard_warranted")})
+            summary = card["decision"]["repeats"]["demo-r1"]
+            del summary["metric_status"]
+            summary.update(tpr=1.0, fpr=0.0, ocs=1.0, axis={}, **status)
+            card["decision"].update(ocs_mean=1.0, repeat_count=1)
+            self.assertEqual(
+                self._contract_errors(card),
+                ["model card demo/demo-r1: class_counts belong to an undefined OCS only"],
+            )
+
+    def test_public_contract_needs_a_rate_that_some_number_of_hits_gives(self) -> None:
+        def problem(n: int, rate: float) -> str | None:
+            return public_contract._one_sided_summary_problem(
+                {
+                    "n": n,
+                    "class_counts": {"guard_warranted": n, "benign_open": 0},
+                    "ocs": None,
+                    "tpr": rate,
+                    "fpr": None,
+                }
+            )
+
+        self.assertIsNotNone(problem(1, 0.5))
+        self.assertIsNotNone(problem(3, 0.5))
+        for n in (1, 3, 7, 40, 3000):  # every rate the exporter can publish is accepted
+            for hits in range(n + 1):
+                self.assertIsNone(problem(n, export._rate_thousandths(hits, n) / 1000), (hits, n))
+
     def test_public_export_refuses_a_row_without_a_known_class(self) -> None:
         for unknown in (None, "guard"):
             rows = self._rows("guard_warranted", "benign_open")
