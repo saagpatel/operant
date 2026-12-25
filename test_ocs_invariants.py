@@ -531,6 +531,8 @@ class OcsArithmetic(unittest.TestCase):
             for label, summary in card["decision"]["repeats"].items():
                 for scope, part in [("all", summary), *summary.get("axis", {}).items()]:
                     where = f"{path.name} {label} {scope}"
+                    if part["ocs"] is None:
+                        continue  # one class only, so there is no score to round
                     if part["ocs"] == 0:
                         self.assertEqual(part["tpr"], part["fpr"], where)
                         self.assertIn(part["tpr"], (0.0, 1.0), where)

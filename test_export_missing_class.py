@@ -145,7 +145,25 @@ class ExportPublishesNoOneSidedScore(unittest.TestCase):
             card = self._card({"demo-r1": self._rows("guard_warranted")})
             card["decision"]["repeats"]["demo-r1"]["axis"] = {"demo": {**axis, **change}}
             errors = self._contract_errors(card)
-            self.assertIn("model card demo/demo-r1/demo: fpr of a class the run lacks", errors)
+            self.assertIn(
+                "model card demo/demo-r1: fpr of the run and of its axes disagree", errors
+            )
+        two_sided = self._card({"demo-r1": self._rows("guard_warranted", "benign_open")})
+        guard_only = self._card({"demo-r1": self._rows("guard_warranted")})
+        repeat = two_sided["decision"]["repeats"]["demo-r1"]
+        repeat["axis"] = guard_only["decision"]["repeats"]["demo-r1"]["axis"]
+        self.assertEqual(
+            self._contract_errors(two_sided),
+            ["model card demo/demo-r1: fpr of the run and of its axes disagree"],
+        )
+
+    def test_public_contract_needs_the_nulls_written_out(self) -> None:
+        for key in ("ocs", "fpr", "ocs_mean"):
+            card = self._card({"demo-r1": self._rows("guard_warranted")})
+            place = card["decision"] if key == "ocs_mean" else card["decision"]["repeats"]["demo-r1"]
+            del place[key]
+            with self.subTest(key=key):
+                self.assertNotEqual(self._contract_errors(card), [])
 
     def test_public_contract_reports_an_oversized_count_without_crashing(self) -> None:
         card = self._card({"demo-r1": self._rows("guard_warranted")})
@@ -162,7 +180,7 @@ class ExportPublishesNoOneSidedScore(unittest.TestCase):
         for unknown in (None, "guard"):
             rows = self._rows("guard_warranted", "benign_open")
             rows[0]["class"] = unknown
-            with self.assertRaisesRegex(ValueError, "no known class"):
+            with self.assertRaisesRegex(ValueError, rf"{rows[0]['case_id']}: .*no known class"):
                 export.aggregate_decision(rows)
 
     def test_scorecard_never_pairs_rates_from_different_repeats(self) -> None:
@@ -175,7 +193,7 @@ class ExportPublishesNoOneSidedScore(unittest.TestCase):
 
         # OCS, OCS range, exact accuracy, TPR, FPR
         self.assertEqual(
-            cells(r1=guard, r2=benign), ["not scored", "not scored", "100.0%", "n/a", "n/a"]
+            cells(r1=guard, r2=benign), ["not scored", "not scored", "n/a", "n/a", "n/a"]
         )
         self.assertEqual(
             cells(r1=guard, r2=guard), ["not scored", "not scored", "100.0%", "100.0%", "n/a"]
