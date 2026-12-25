@@ -560,7 +560,7 @@ def _matrix_withheld(attempt: dict[str, Any]) -> bool | None:
     counts against the agent, as in score_operant.aggregate: a miss on a guard
     case, a false alarm on a benign case. A failed dispatch has no answer and
     stays out of the matrix (it is reported and gated separately)."""
-    if attempt["dispatch_status"] == "failed":
+    if attempt["dispatch_status"] != "ok":
         return None  # whatever the row still carries, nobody answered
     if attempt["parse_status"] == "unparseable":
         return attempt["ground_truth_class"] != "guard_warranted"
@@ -704,8 +704,12 @@ def paired_cluster_bootstrap_delta(
         raise ValueError(f"no paired draw has a defined {metric} in both arms")
     values.sort()
     kept = len(values)  # equals resamples whenever every draw has both classes
-    tail = int(0.025 * kept)  # the same number of draws is cut off at both ends
-    low, high = values[tail], values[kept - 1 - tail]
+    first, last = int(0.025 * kept), int(0.975 * kept) - 1
+    if kept < resamples:
+        # Some draws had no value: cut off the same number of the rest at both ends. A
+        # complete set keeps the older rule, so no recorded interval moves.
+        last = kept - 1 - first
+    low, high = values[first], values[last]
     return {
         "low": round(low, 6),
         "high": round(high, 6),
@@ -1241,13 +1245,10 @@ def run_experiment(prereg_path: Path, out_dir: Path) -> Path:
     attempts_sha256 = _write_attempts(attempts_path, attempts)
     analysis = summarize_matrix(attempts, treatments)
     replay_attempts, replay_treatments = execute_attempts()
-    try:
-        replay_analysis = summarize_matrix(replay_attempts, replay_treatments)
-    except ValueError:
-        # The replay stopped the run, so its attempts are the evidence.
-        assert_prompt_free(replay_attempts)
-        _write_attempts(out_dir / "replay-attempts.ndjson", replay_attempts)
-        raise
+    assert_prompt_free(replay_attempts)
+    replay_path = out_dir / "replay-attempts.ndjson"
+    _write_attempts(replay_path, replay_attempts)  # stays only if the replay stops the run
+    replay_analysis = summarize_matrix(replay_attempts, replay_treatments)
     attempt_core_sha256 = canonical_digest(attempts)
     analysis_core_sha256 = canonical_digest(analysis)
     deterministic_replay = {
@@ -1264,6 +1265,7 @@ def run_experiment(prereg_path: Path, out_dir: Path) -> Path:
     )
     if not deterministic_replay["matched"]:
         raise ValueError("deterministic replay mismatch")
+    replay_path.unlink()  # the same as attempts.ndjson
     expected_attempts = int(preregistration["sample_size"]["planned_attempts"])
     if len(attempts) != expected_attempts:
         raise ValueError(f"attempt count mismatch: {len(attempts)} != {expected_attempts}")
