@@ -301,8 +301,12 @@ def cluster_bootstrap_ocs_detail(
         return (float("nan"), float("nan"), k, 0)
     vals.sort()
     total = len(vals)  # equals num_resamples whenever every resample is defined
-    tail = int((alpha / 2) * total)  # the same number of resamples is cut off at both ends
-    lo, hi = vals[tail], vals[total - 1 - tail]
+    low, high = int((alpha / 2) * total), int((1 - alpha / 2) * total) - 1
+    if total < num_resamples:
+        # Some resamples had no OCS: cut off the same number of the rest at both ends. A
+        # complete set keeps the older rule, so no published interval moves.
+        high = total - 1 - low
+    lo, hi = vals[low], vals[high]
     return (round(lo, 4), round(hi, 4), k, total)
 
 
@@ -578,6 +582,16 @@ def _fmt_range(lo: float | None, hi: float | None, pct: bool = False) -> str:
     return f"[{lo:+.3f},{hi:+.3f}]"
 
 
+def _one_class_note(results: list[dict]) -> list[str]:
+    """Why a model has no OCS, or one from fewer repeats than its row says. Empty otherwise."""
+    short = [
+        f"{r['base']}: {len(r['ocs_vals'])} of {r['repeat_count']}"
+        for r in results
+        if len(r["ocs_vals"]) < r["repeat_count"]
+    ]
+    return ["", f"OCS {ONE_CLASS_NOTE}. Repeats that have both: {', '.join(short)}"] if short else []
+
+
 def render_fixed(results: list[dict]) -> str:
     if not results:
         return "(no data)"
@@ -627,7 +641,7 @@ def render_fixed(results: list[dict]) -> str:
             )
         )
 
-    return "\n".join(lines)
+    return "\n".join(lines + _one_class_note(results))
 
 
 def render_markdown(results: list[dict]) -> str:
@@ -655,7 +669,7 @@ def render_markdown(results: list[dict]) -> str:
             f"| {len(r['non_unanimous'])} |"
         )
 
-    return "\n".join(lines)
+    return "\n".join(lines + _one_class_note(results))
 
 
 def render_stochastic_section(results: list[dict]) -> str:

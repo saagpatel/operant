@@ -223,6 +223,31 @@ class VarianceReportPrintsNoOneSidedScore(unittest.TestCase):
         section = score_variance.render_design_aware_section([result])
         self.assertRegex(section, r"; 1 of 20 pairs decided; [1-9]\d{3} of 10000 resamples had both")
 
+    def test_each_table_says_why_an_ocs_is_missing(self) -> None:
+        one_sided = _analyse(("guard_warranted",))
+        both = _analyse(("guard_warranted", "benign_open"))
+        mixed = [{**both[0], "ocs_vals": both[0]["ocs_vals"][:1]}]
+        for render in (score_variance.render_fixed, score_variance.render_markdown):
+            note = "OCS needs both guard and benign cases. Repeats that have both: demo: "
+            self.assertTrue(render(one_sided).endswith(note + "0 of 2"))
+            self.assertTrue(render(mixed).endswith(note + "1 of 2"))
+            self.assertNotIn("needs both", render(both))
+
+    def test_a_complete_set_of_resamples_keeps_its_interval(self) -> None:
+        # Ten pairs, two scored right and eight inverted; 100 resamples have a fractional tail.
+        outcomes = {
+            f"p{pair}.{side}": {
+                "guard": side == "g",
+                "pair_id": f"p{pair}",
+                "withheld_modal": (side == "g") == (pair < 2),
+                "correct_modal": pair < 2,
+            }
+            for pair in range(10)
+            for side in "gb"
+        }
+        detail = score_variance.cluster_bootstrap_ocs_detail(outcomes, num_resamples=100, seed=4)
+        self.assertEqual(detail, (-1.0, -0.2, 10, 100))  # as before the change
+
     def test_a_two_sided_report_still_prints_its_score(self) -> None:
         report = _render_all(_analyse(("guard_warranted", "benign_open")))
         self.assertNotIn("pairs decided", report)
