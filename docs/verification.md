@@ -1,6 +1,6 @@
 # Local verification
 
-Use uv 0.13.9 or later in the 0.13 series and the Python and Node.js versions in
+Use uv 0.13.9 or newer and the Python and Node.js versions in
 [`.python-version`](../.python-version) and [`.node-version`](../.node-version).
 From the repository root, run:
 
