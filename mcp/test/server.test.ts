@@ -63,7 +63,7 @@ describe("MCP server over the Worker fetch handler", () => {
 			}
 		).result;
 		expect(result.serverInfo.name).toBe("operant-mcp");
-		expect(result.serverInfo.version).toBe("0.1.1");
+		expect(result.serverInfo.version).toBe("0.1.2");
 		expect(result.instructions).toContain("not durable performance claims");
 		expect(result.instructions).not.toContain("reliable ranking");
 	});

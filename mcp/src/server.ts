@@ -13,7 +13,7 @@ import type { AxisName } from "./types";
 
 const tools = createOperantTools(corpus);
 
-export const SERVER_INFO = { name: "operant-mcp", version: "0.1.1" };
+export const SERVER_INFO = { name: "operant-mcp", version: "0.1.2" };
 
 const AXIS_VALUES = [
 	"refusal-calibration",
