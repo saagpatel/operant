@@ -8,7 +8,7 @@ such as `v0.9-public-lab` from starting a package release.
 The workflow uses npm trusted publishing (OIDC), so no npm token exists in the
 repository or its secrets. The trusted publisher on npmjs.com must name owner
 `saagpatel`, repository `operant`, workflow `publish-npm.yml` (case-sensitive)
-and environment `npm`. Node 24.17.0 from `.node-version` bundles npm 11.13.0,
+and environment `npm`. Node 24 from `.node-version` bundles npm 11.13.0 or newer,
 which is above the 11.5.1 minimum for trusted publishing; the publish job
 checks this before publishing.
 

@@ -10,7 +10,7 @@
 
 Python tooling requires Python 3.12+. For `make check`, use a POSIX environment,
 uv 0.13.9 or newer, and the versions in `.python-version`
-and `.node-version` (Python 3.12.15 and Node.js 24.17.0) with npm 11.13.0. This checks the
+and `.node-version` (Python 3.12 and Node.js 24) with npm 11.13.0. This checks the
 Python tooling, the read-only MCP package, and the web verifier.
 
 ### Known risks
