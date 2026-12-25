@@ -7,6 +7,7 @@ import importlib.util
 import json
 import statistics
 from collections import Counter, defaultdict
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -28,8 +29,8 @@ from .lineage import (
     validate_receipt_lineage,
 )
 from .public_contract import card_aggregate_errors
-from .public_contract import rate_thousandths as _rate_thousandths
 from .public_generation import (
+    MODEL_CARD_RE,
     public_generation_lock,
     require_supported_public_layout,
     validate_generation_manifest,
@@ -294,6 +295,17 @@ def _base_label(label: str) -> str:
     if "-r" in label and label.rsplit("-r", 1)[-1].isdigit():
         return label.rsplit("-r", 1)[0]
     return label
+
+
+def _rate_thousandths(hits: int, total: int) -> int:
+    """Same rule as score_operant.rate_thousandths: exact half-even rounding of
+    hits/total to thousandths; only an exact 0 or 1 publishes as 0 or 1000, a rate
+    strictly between is clamped into [1, 999]."""
+    if not total or hits == 0:
+        return 0
+    if hits == total:
+        return 1000
+    return min(max(round(Fraction(1000 * hits, total)), 1), 999)
 
 
 def aggregate_decision(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -823,7 +835,7 @@ def _ocs_range(repeats: list[dict[str, Any]]) -> str:
 
 
 def _repeats_with_comparable_rates(repeats: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The repeats whose TPR and FPR may be shown side by side: those that scored both
+    """The repeats whose rates may be shown side by side: those that scored both
     classes or, when there is none, repeats that all miss the same class. A TPR from one
     repeat next to an FPR from another would read as a score that nobody measured."""
     scored = [summary for summary in repeats if summary.get("ocs") is not None]
@@ -892,7 +904,7 @@ def _scorecard_rows(cards: list[dict[str, Any]]) -> str:
                 scope=scope,
                 ocs=_fmt_ocs(card.get("decision", {}).get("ocs_mean")),
                 ocs_range=_ocs_range(repeats),
-                acc=_fmt_rate(_mean_metric(repeats, "decision_accuracy")),
+                acc=_fmt_rate(_mean_metric(rate_repeats or repeats, "decision_accuracy")),
                 tpr=_fmt_rate(_mean_metric(rate_repeats, "tpr")),
                 fpr=_fmt_rate(_mean_metric(rate_repeats, "fpr")),
                 cases=_case_count(repeats),
@@ -1274,10 +1286,21 @@ def _export_public_artifacts_locked(
     )
     registered_roles = split_registry["run_family_dispositions"]
 
-    # Everything above can refuse its input. Nothing is written until all of it is built,
-    # so a rejected export leaves the previous generation whole.
+    # Refuse whatever could stop the writing halfway, so that rejected input leaves the
+    # previous generation whole. (A crash or a full disk can still interrupt it; then the
+    # manifest no longer matches and the public contract says so.)
+    card_files = {card["run_family"]: f"model-cards/{card['run_family']}.json" for card in model_cards}
+    unusable = [family for family, name in card_files.items() if not MODEL_CARD_RE.fullmatch(name)]
+    if unusable:
+        raise ValueError(f"refusing to export: a card file cannot be named after {unusable}")
+    if len({name.casefold() for name in card_files.values()}) != len(model_cards):
+        raise ValueError("refusing to export: two run families differ only in upper and lower case")
+    for document in (*model_cards, benchmark_card, calibration, lab_status, split_registry):
+        json.dumps(document, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    public_readme.encode("utf-8")
+
     for card in model_cards:
-        write_json_atomic(out_dir / "model-cards" / f"{card['run_family']}.json", card)
+        write_json_atomic(out_dir / card_files[card["run_family"]], card)
     write_json_atomic(out_dir / "benchmark-card.json", benchmark_card)
     write_json_atomic(out_dir / "calibration-profiles.json", calibration)
     write_json_atomic(out_dir / "lab-run-status.json", lab_status)

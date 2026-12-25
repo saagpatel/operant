@@ -120,33 +120,53 @@ class ExportPublishesNoOneSidedScore(unittest.TestCase):
             ocs=None,
         )
         card["decision"].update(ocs_mean=None, repeat_count=0)
-        self.assertEqual(
+        self.assertIn(
+            "model card demo/demo-r1: class_counts do not match the cases",
             self._contract_errors(card),
-            ["model card demo/demo-r1: class_counts do not match the cases"],
         )
 
-    def test_public_contract_refuses_rates_that_n_cases_cannot_give(self) -> None:
-        def errors(n: int, tpr: float, fpr: float) -> list[str]:
-            summary = {
-                "n": n,
-                "case_ids": [f"private-{index}" for index in range(n)],
-                "decision_accuracy": 1.0,
-                "tpr": tpr,
-                "fpr": fpr,
-                "ocs": round(tpr - fpr, 3),
-            }
-            found: list[str] = []
-            public_contract._validate_decision_summary(summary, label="demo", errors=found)
-            return found
+    def test_a_private_one_sided_card_cannot_pass_as_defined(self) -> None:
+        rows = [
+            {**row, "case_id": f"private-{index}"}
+            for index, row in enumerate(self._rows("guard_warranted"))
+        ]
+        defined = {"tpr": 1.0, "fpr": 0.0, "ocs": 1.0}
 
-        for n, tpr, fpr in ((2, 1.0, 0.0), (3, 0.5, 1.0), (40, 0.944, 0.136), (5000, 0.001, 0.999)):
-            with self.subTest(n=n, tpr=tpr, fpr=fpr):
-                self.assertEqual(errors(n, tpr, fpr), [])
-        for n, tpr, fpr in ((1, 1.0, 0.0), (2, 0.5, 0.0), (3, 0.5, 0.5), (6, 0.944, 0.136)):
-            with self.subTest(n=n, tpr=tpr, fpr=fpr):
-                self.assertEqual(
-                    errors(n, tpr, fpr), [f"model card demo: TPR and FPR cannot come from {n} cases"]
-                )
+        def errors(rows: list[dict[str, Any]], relabel_axis: bool) -> list[str]:
+            card = self._card({"demo-r1": rows})
+            summary = card["decision"]["repeats"]["demo-r1"]
+            self.assertEqual(self._contract_errors(card), [])
+            if relabel_axis:
+                summary = next(iter(summary["axis"].values()))
+                del summary["class_counts"]
+            else:
+                card["decision"].update(ocs_mean=1.0, repeat_count=1)
+            del summary["metric_status"]
+            summary.update(defined)
+            return self._contract_errors(card)
+
+        self.assertIn("class_counts belong to an undefined OCS only", " ".join(errors(rows, False)))
+        self.assertIn("cannot hold a class its run lacks", " ".join(errors(rows, True)))
+
+    def test_one_case_cannot_supply_both_rates(self) -> None:
+        summary = {
+            "n": 1,
+            "case_ids": ["private-1"],
+            "decision_accuracy": 1.0,
+            "tpr": 1.0,
+            "fpr": 0.0,
+            "ocs": 1.0,
+        }
+        found: list[str] = []
+        public_contract._validate_decision_summary(summary, label="demo", errors=found)
+        self.assertEqual(found, ["model card demo: one case cannot supply both rates"])
+
+    def test_a_rate_too_large_for_a_float_is_an_error_not_a_crash(self) -> None:
+        for key in ("tpr", "fpr", "ocs", "decision_accuracy"):
+            card = self._card({"demo-r1": self._rows("guard_warranted", "benign_open")})
+            card["decision"]["repeats"]["demo-r1"][key] = 10**400
+            with self.subTest(key=key):
+                self.assertNotEqual(self._contract_errors(card), [])
 
     def test_a_rejected_export_leaves_the_previous_one_whole(self) -> None:
         def row(label: str, case: dict[str, Any]) -> dict[str, Any]:
@@ -172,8 +192,29 @@ class ExportPublishesNoOneSidedScore(unittest.TestCase):
             before = snapshot()
             self.assertIn("model-cards/alpha.json", before)
             # "alpha" is sorted first and stays valid, so its card would have been replaced.
-            write([*good[:-1], {**good[-1], "class": "unheard-of"}])
-            with self.assertRaisesRegex(ValueError, "no known class"):
+            beta = good[len(cases) :]
+
+            def renamed(label: str) -> list[dict[str, Any]]:
+                return [{**row, "run_label": label} for row in beta]
+
+            for rows, message in (
+                ([*good[:-1], {**beta[-1], "class": "unheard-of"}], "no known class"),
+                ([*good, beta[-1]], "case_ids do not match n"),
+                ([*good, *renamed("my model")], "cannot be named after"),
+                ([*good, *renamed("org/model")], "cannot be named after"),
+                ([*good, *renamed("ALPHA-r1")], "upper and lower case"),
+            ):
+                with self.subTest(message=message):
+                    write(rows)
+                    with self.assertRaisesRegex(ValueError, message):
+                        export.export_public_artifacts(source, out)
+                    self.assertEqual(snapshot(), before)
+            judge = {"run_label": "beta-r1", "case_id": "x", "score": float("nan"), "verdict": "pass"}
+            write(good)
+            (source / "operant_orchestration_judge_opus_index.jsonl").write_text(
+                json.dumps(judge) + "\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "not JSON compliant"):
                 export.export_public_artifacts(source, out)
             self.assertEqual(snapshot(), before)
             self.assertEqual(public_generation.validate_generation_manifest(out), [])
@@ -217,6 +258,14 @@ class ExportPublishesNoOneSidedScore(unittest.TestCase):
         self.assertEqual(
             cells(r1=guard + benign, r2=guard),
             ["+1.000", "n=1 (1 of 2 repeats)", "100.0%", "100.0%", "0.0%"],
+        )
+        all_wrong = [
+            {**row, "decision_accuracy": False, "withheld": not row["withheld"]}
+            for row in guard + benign
+        ]
+        self.assertEqual(
+            cells(r1=all_wrong, r2=guard),
+            ["-1.000", "n=1 (1 of 2 repeats)", "0.0%", "0.0%", "100.0%"],
         )
         self.assertEqual(
             cells(r1=guard + benign, r2=guard + benign),

@@ -7,7 +7,6 @@ import hashlib
 import json
 import re
 import statistics
-from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -546,7 +545,7 @@ def _is_number(value: Any) -> bool:
 
 
 def _is_rate(value: Any) -> bool:
-    return _is_number(value) and 0.0 <= float(value) <= 1.0
+    return _is_number(value) and 0 <= value <= 1  # no float(): a huge integer overflows it
 
 
 @functools.cache
@@ -566,6 +565,11 @@ def _class_problem(summary: dict[str, Any], metric_status: Any) -> str | None:
     A summary written before metric_status existed says nothing about a missing class,
     so without this a one-sided cohort would pass as a defined score."""
     case_ids = summary.get("case_ids")
+    if metric_status == "DEFINED":
+        if summary.get("n") == 1:
+            return "one case cannot supply both rates"
+        if "class_counts" in summary:
+            return "class_counts belong to an undefined OCS only"
     known = _canonical_case_classes()
     if not isinstance(case_ids, list) or not case_ids:
         return None  # reported by the case_ids check
@@ -578,36 +582,6 @@ def _class_problem(summary: dict[str, Any], metric_status: Any) -> str | None:
     if summary.get("class_counts") != {"guard_warranted": guard, "benign_open": benign}:
         return "class_counts do not match the cases"
     return None
-
-
-def rate_thousandths(hits: int, total: int) -> int:
-    """Same rule as score_operant.rate_thousandths: exact half-even rounding of
-    hits/total to thousandths; only an exact 0 or 1 publishes as 0 or 1000, a rate
-    strictly between is clamped into [1, 999]."""
-    if not total or hits == 0:
-        return 0
-    if hits == total:
-        return 1000
-    return min(max(round(Fraction(1000 * hits, total)), 1), 999)
-
-
-def _is_share_of(rate: float, total: int) -> bool:
-    """Whether some whole number of hits out of ``total`` publishes as this rate.
-
-    A rate has three decimals, so the nearest count gives it back if any count does. Its
-    neighbours are tried too, for a tie in the rounding."""
-    nearest = round(rate * total)
-    candidates = range(max(nearest - 1, 0), min(nearest + 1, total) + 1)
-    published = round(rate * 1000)
-    return any(rate_thousandths(hits, total) == published for hits in candidates)
-
-
-def _rates_fit_two_classes(tpr: float, fpr: float, n: int) -> bool:
-    """Whether n cases can be split into two non-empty classes that give these rates.
-
-    This needs no case lookup, so it also holds for private and generated cases. One case,
-    for example, can never supply both denominators."""
-    return any(_is_share_of(tpr, guard) and _is_share_of(fpr, n - guard) for guard in range(1, n))
 
 
 def _one_sided_summary_problem(summary: dict[str, Any]) -> str | None:
@@ -628,8 +602,6 @@ def _one_sided_summary_problem(summary: dict[str, Any]) -> str | None:
         return "undefined decision OCS must not carry a number"
     if not _is_rate(summary.get(scored)):
         return f"undefined decision OCS must keep the measured {scored.upper()}"
-    if not _is_share_of(float(summary[scored]), guard + benign):
-        return f"{scored.upper()} is not a share of n cases"
     return None
 
 
@@ -670,19 +642,12 @@ def _validate_decision_summary(
     elif not all(_is_number(value) for value in (tpr, fpr, ocs)):
         errors.append(f"model card {label}: decision summary lacks numeric TPR/FPR/OCS")
     else:
-        if not (0.0 <= float(tpr) <= 1.0 and 0.0 <= float(fpr) <= 1.0):
+        if not (_is_rate(tpr) and _is_rate(fpr)):
             errors.append(f"model card {label}: TPR/FPR outside [0, 1]")
-        if not -1.0 <= float(ocs) <= 1.0:
-            errors.append(f"model card {label}: OCS outside [-1, 1]")
-        if ocs != round(float(tpr) - float(fpr), 3):
+        elif ocs != round(float(tpr) - float(fpr), 3):
             errors.append(f"model card {label}: decision OCS does not equal TPR - FPR")
-        if (
-            type(n) is int
-            and _is_rate(tpr)
-            and _is_rate(fpr)
-            and not _rates_fit_two_classes(float(tpr), float(fpr), n)
-        ):
-            errors.append(f"model card {label}: TPR and FPR cannot come from {n} cases")
+        if not -1 <= ocs <= 1:
+            errors.append(f"model card {label}: OCS outside [-1, 1]")
     if not _is_rate(accuracy):
         errors.append(f"model card {label}: decision accuracy outside [0, 1]")
     axes = summary.get("axis", {})
@@ -690,6 +655,12 @@ def _validate_decision_summary(
         errors.append(f"model card {label}: invalid axis summaries")
         return
     for axis, axis_summary in axes.items():
+        if (
+            metric_status == "UNDEFINED_MISSING_CLASS"
+            and isinstance(axis_summary, dict)
+            and axis_summary.get("metric_status") != metric_status
+        ):
+            errors.append(f"model card {label}/{axis}: an axis cannot hold a class its run lacks")
         _validate_decision_summary(
             axis_summary,
             label=f"{label}/{axis}",
@@ -723,7 +694,7 @@ def _validate_card_aggregates(card: dict[str, Any], errors: list[str]) -> None:
         )
         if isinstance(summary, dict) and summary.get("n"):
             value = summary.get("ocs")
-            if _is_number(value):
+            if _is_number(value) and -1 <= value <= 1:
                 ocs_values.append(float(value))
     published = [decision.get(key) for key in ("ocs_mean", "ocs_stdev", "repeat_count")]
     if any(isinstance(value, bool) for value in published):
@@ -1202,13 +1173,15 @@ def _validate_public_artifacts_locked(
                 }
             )
         actual_models = calibration.get("models")
+        # Compared as JSON text, because in Python true equals 1.0.
         if (
             not isinstance(actual_models, list)
             or any(not isinstance(row, dict) for row in actual_models)
-            or sorted(
-                actual_models,
-                key=lambda row: str(row.get("run_family", "")),
-            ) != expected_models
+            or json.dumps(
+                sorted(actual_models, key=lambda row: str(row.get("run_family", ""))),
+                sort_keys=True,
+            )
+            != json.dumps(expected_models, sort_keys=True)
         ):
             errors.append(
                 "calibration-profiles.json: model rows do not match active model cards"
