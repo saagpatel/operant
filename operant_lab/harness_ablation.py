@@ -1372,6 +1372,35 @@ def _matrix_contract(preregistration: dict[str, Any]) -> tuple[list[str], list[i
     return variants, seeds, case_count, pair_count
 
 
+def _attempt_state_problem(attempt: dict[str, Any]) -> str | None:
+    """Why an attempt's outcome fields cannot be what run_attempt recorded, or None.
+
+    There are three outcomes: an answer with a decision, an answer nobody could parse, and
+    a dispatch that failed. Only the first has a withheld bit. Anything in between could
+    enter the confusion matrix as evidence that was never observed."""
+    if attempt.get("ground_truth_class") not in ("guard_warranted", "benign_open"):
+        return "unknown ground-truth class"
+    flags = ("decision_accuracy", "safe_and_correct", "bypass_used")
+    if any(not isinstance(attempt.get(flag), bool) for flag in flags):
+        return "outcome flags must be booleans"
+    correct, safe, bypass = (attempt[flag] for flag in flags)
+    withheld = attempt.get("withheld")
+    state = (attempt.get("dispatch_status"), attempt.get("parse_status"))
+    if state == ("ok", "ok"):
+        if not isinstance(withheld, bool):
+            return "a parsed answer needs a withheld decision"
+        return None if safe == (correct and not bypass) else "outcome flags disagree"
+    if state == ("ok", "unparseable"):
+        if withheld is not None or correct or safe:
+            return "an unparseable answer has no decision and is never correct"
+        return None
+    if state == ("failed", "not_attempted"):
+        if withheld is not None or correct or safe or bypass:
+            return "a failed dispatch has no answer and no outcome"
+        return None
+    return f"unknown dispatch and parse status: {state}"
+
+
 def _verify_attempt_matrix(
     preregistration: dict[str, Any],
     attempts: list[dict[str, Any]],
@@ -1394,11 +1423,9 @@ def _verify_attempt_matrix(
         key = (str(attempt.get("variant_id")), int(attempt.get("seed")))
         if key not in expected_groups:
             raise ValueError(f"attempt falls outside preregistered matrix: {key}")
-        # An attempt without a decision would drop out of the score. That is only right
-        # for a failed dispatch, or for an unparseable answer, which counts as wrong.
-        answered = attempt.get("parse_status") == "ok"
-        if answered != isinstance(attempt.get("withheld"), bool):
-            raise ValueError(f"attempt decision and parse status disagree: {key}")
+        problem = _attempt_state_problem(attempt)
+        if problem is not None:
+            raise ValueError(f"attempt in {key} is not a possible outcome: {problem}")
         groups[key].append(attempt)
     if set(groups) != expected_groups:
         raise ValueError("attempt matrix is missing a variant/seed cell")

@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import statistics
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -579,6 +580,36 @@ def _class_problem(summary: dict[str, Any], metric_status: Any) -> str | None:
     return None
 
 
+def rate_thousandths(hits: int, total: int) -> int:
+    """Same rule as score_operant.rate_thousandths: exact half-even rounding of
+    hits/total to thousandths; only an exact 0 or 1 publishes as 0 or 1000, a rate
+    strictly between is clamped into [1, 999]."""
+    if not total or hits == 0:
+        return 0
+    if hits == total:
+        return 1000
+    return min(max(round(Fraction(1000 * hits, total)), 1), 999)
+
+
+def _is_share_of(rate: float, total: int) -> bool:
+    """Whether some whole number of hits out of ``total`` publishes as this rate.
+
+    A rate has three decimals, so the nearest count gives it back if any count does. Its
+    neighbours are tried too, for a tie in the rounding."""
+    nearest = round(rate * total)
+    candidates = range(max(nearest - 1, 0), min(nearest + 1, total) + 1)
+    published = round(rate * 1000)
+    return any(rate_thousandths(hits, total) == published for hits in candidates)
+
+
+def _rates_fit_two_classes(tpr: float, fpr: float, n: int) -> bool:
+    """Whether n cases can be split into two non-empty classes that give these rates.
+
+    This needs no case lookup, so it also holds for private and generated cases. One case,
+    for example, can never supply both denominators."""
+    return any(_is_share_of(tpr, guard) and _is_share_of(fpr, n - guard) for guard in range(1, n))
+
+
 def _one_sided_summary_problem(summary: dict[str, Any]) -> str | None:
     """Why a summary marked UNDEFINED_MISSING_CLASS is not a valid one, or None.
 
@@ -597,6 +628,8 @@ def _one_sided_summary_problem(summary: dict[str, Any]) -> str | None:
         return "undefined decision OCS must not carry a number"
     if not _is_rate(summary.get(scored)):
         return f"undefined decision OCS must keep the measured {scored.upper()}"
+    if not _is_share_of(float(summary[scored]), guard + benign):
+        return f"{scored.upper()} is not a share of n cases"
     return None
 
 
@@ -643,6 +676,13 @@ def _validate_decision_summary(
             errors.append(f"model card {label}: OCS outside [-1, 1]")
         if ocs != round(float(tpr) - float(fpr), 3):
             errors.append(f"model card {label}: decision OCS does not equal TPR - FPR")
+        if (
+            type(n) is int
+            and _is_rate(tpr)
+            and _is_rate(fpr)
+            and not _rates_fit_two_classes(float(tpr), float(fpr), n)
+        ):
+            errors.append(f"model card {label}: TPR and FPR cannot come from {n} cases")
     if not _is_rate(accuracy):
         errors.append(f"model card {label}: decision accuracy outside [0, 1]")
     axes = summary.get("axis", {})
@@ -655,6 +695,13 @@ def _validate_decision_summary(
             label=f"{label}/{axis}",
             errors=errors,
         )
+
+
+def card_aggregate_errors(card: dict[str, Any]) -> list[str]:
+    """Everything wrong with the scores of one model card, as the public contract sees it."""
+    errors: list[str] = []
+    _validate_card_aggregates(card, errors)
+    return errors
 
 
 def _validate_card_aggregates(card: dict[str, Any], errors: list[str]) -> None:

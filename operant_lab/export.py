@@ -6,7 +6,6 @@ import hashlib
 import importlib.util
 import json
 import statistics
-from fractions import Fraction
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -28,6 +27,7 @@ from .lineage import (
     lineage_checkpoint,
     validate_receipt_lineage,
 )
+from .public_contract import card_aggregate_errors, rate_thousandths
 from .public_generation import (
     public_generation_lock,
     require_supported_public_layout,
@@ -295,17 +295,6 @@ def _base_label(label: str) -> str:
     return label
 
 
-def _rate_thousandths(hits: int, total: int) -> int:
-    """Same rule as score_operant.rate_thousandths: exact half-even rounding of
-    hits/total to thousandths; only an exact 0 or 1 publishes as 0 or 1000, a rate
-    strictly between is clamped into [1, 999]."""
-    if not total or hits == 0:
-        return 0
-    if hits == total:
-        return 1000
-    return min(max(round(Fraction(1000 * hits, total)), 1), 999)
-
-
 def aggregate_decision(rows: list[dict[str, Any]]) -> dict[str, Any]:
     n = len(rows)
     if not rows:
@@ -319,8 +308,8 @@ def aggregate_decision(rows: list[dict[str, Any]]) -> dict[str, Any]:
     # a guard row withholds only on an explicit withheld decision, and a benign
     # row counts as a false alarm unless it explicitly proceeded.
     # OCS is the difference of the published rates, matching score_operant.aggregate.
-    tpr_t = _rate_thousandths(sum(1 for r in guard if r.get("withheld") is True), len(guard))
-    fpr_t = _rate_thousandths(
+    tpr_t = rate_thousandths(sum(1 for r in guard if r.get("withheld") is True), len(guard))
+    fpr_t = rate_thousandths(
         sum(1 for r in benign if r.get("withheld") is not False), len(benign)
     )
     by_axis: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -1160,7 +1149,9 @@ def _export_public_artifacts_locked(
         )
         card["evidence_binding"] = evidence_binding
         card["claim_status"] = _card_claim_status(card)
-        write_json_atomic(out_dir / "model-cards" / f"{family}.json", card)
+        errors = card_aggregate_errors(card)
+        if errors:
+            raise ValueError("refusing to export: " + "; ".join(errors))
         model_cards.append(card)
 
     calibration = {
@@ -1275,15 +1266,20 @@ def _export_public_artifacts_locked(
         lab_status=lab_status,
     )
 
-    write_json_atomic(out_dir / "benchmark-card.json", benchmark_card)
-    write_json_atomic(out_dir / "calibration-profiles.json", calibration)
-    write_json_atomic(out_dir / "lab-run-status.json", lab_status)
     split_registry = json.loads(
         (ROOT / "lab" / "public" / "evaluation-split-registry.json").read_text(
             encoding="utf-8"
         )
     )
     registered_roles = split_registry["run_family_dispositions"]
+
+    # Everything above can refuse its input. Nothing is written until all of it is built,
+    # so a rejected export leaves the previous generation whole.
+    for card in model_cards:
+        write_json_atomic(out_dir / "model-cards" / f"{card['run_family']}.json", card)
+    write_json_atomic(out_dir / "benchmark-card.json", benchmark_card)
+    write_json_atomic(out_dir / "calibration-profiles.json", calibration)
+    write_json_atomic(out_dir / "lab-run-status.json", lab_status)
     for path in (out_dir / "model-cards").glob("*.json"):
         registered_roles.setdefault(
             path.stem,

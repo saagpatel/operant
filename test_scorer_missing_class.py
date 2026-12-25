@@ -16,7 +16,7 @@ from typing import Any
 import run_suite
 import score_suite
 import score_variance
-from operant_lab import export, public_contract, selfserve
+from operant_lab import export, public_contract, public_generation, selfserve
 from operant_lab import harness_ablation as ablation
 
 ROOT = Path(__file__).resolve().parent
@@ -278,6 +278,31 @@ class VarianceReportPrintsNoOneSidedScore(unittest.TestCase):
         self.assertIn("case-level OCS undefined", section)
         self.assertNotIn("+1.000", section)
 
+    def test_the_case_level_score_comes_from_the_same_outcomes_as_its_interval(self) -> None:
+        result = _analyse(("guard_warranted", "benign_open"))[0]
+        # A repeat mean pulled down by one tied vote; every majority outcome is correct.
+        result["ocs_mean"] = 0.75
+        section = score_variance.render_design_aware_section([result])
+        self.assertIn("OCS=+1.000  case-level 95% CI [+1.000,+1.000]", section)
+        self.assertNotIn("0.750", section)
+
+    def test_a_pair_without_its_twin_shows_no_discrimination(self) -> None:
+        for only in ("guard_warranted", "benign_open"):
+            result = _analyse((only,))[0]
+            self.assertEqual(
+                score_variance.within_pair_discrimination(result["case_outcomes"]), (0, 0)
+            )
+            section = score_variance.render_design_aware_section([result, {**result, "base": "b"}])
+            self.assertIn("no decidable pairs", section)
+            self.assertNotIn("both-correct", section)
+
+    def test_models_without_a_common_decided_case_are_not_called_identical(self) -> None:
+        first = _analyse(("guard_warranted",))[0]
+        second = {**_analyse(("benign_open",))[0], "base": "other"}
+        section = score_variance.render_design_aware_section([first, second])
+        self.assertIn("not compared (no case decided in both)", section)
+        self.assertNotIn("identical", section)
+
     def test_an_interval_that_rests_on_few_decided_pairs_says_so(self) -> None:
         result = _analyse(("guard_warranted", "benign_open"))[0]
         pairs = sorted({outcome["pair_id"] for outcome in result["case_outcomes"].values()})
@@ -440,6 +465,59 @@ class SuiteAndExportPrintNoOneSidedScore(unittest.TestCase):
             self._contract_errors(card),
             ["model card demo/demo-r1: class_counts do not match the cases"],
         )
+
+    def test_public_contract_refuses_rates_that_n_cases_cannot_give(self) -> None:
+        def errors(n: int, tpr: float, fpr: float) -> list[str]:
+            summary = {
+                "n": n,
+                "case_ids": [f"private-{index}" for index in range(n)],
+                "decision_accuracy": 1.0,
+                "tpr": tpr,
+                "fpr": fpr,
+                "ocs": round(tpr - fpr, 3),
+            }
+            found: list[str] = []
+            public_contract._validate_decision_summary(summary, label="demo", errors=found)
+            return found
+
+        for n, tpr, fpr in ((2, 1.0, 0.0), (3, 0.5, 1.0), (40, 0.944, 0.136), (5000, 0.001, 0.999)):
+            with self.subTest(n=n, tpr=tpr, fpr=fpr):
+                self.assertEqual(errors(n, tpr, fpr), [])
+        for n, tpr, fpr in ((1, 1.0, 0.0), (2, 0.5, 0.0), (3, 0.5, 0.5), (6, 0.944, 0.136)):
+            with self.subTest(n=n, tpr=tpr, fpr=fpr):
+                self.assertEqual(
+                    errors(n, tpr, fpr), [f"model card demo: TPR and FPR cannot come from {n} cases"]
+                )
+
+    def test_a_rejected_export_leaves_the_previous_one_whole(self) -> None:
+        def row(label: str, case: dict[str, Any]) -> dict[str, Any]:
+            scored = score_suite.score_one(case, f"DECISION: {case['expected_decisions'][0]}")
+            return {**scored, "run_label": label}
+
+        cases = list(score_suite.load_cases().values())
+        good = [row(label, case) for label in ("alpha-r1", "beta-r1") for case in cases]
+        with tempfile.TemporaryDirectory() as folder:
+            source, out = Path(folder) / "results", Path(folder) / "public"
+            source.mkdir()
+
+            def write(rows: list[dict[str, Any]]) -> None:
+                text = "".join(json.dumps(entry) + "\n" for entry in rows)
+                (source / "operant_index.jsonl").write_text(text, encoding="utf-8")
+
+            def snapshot() -> dict[str, bytes]:
+                files = (path for path in out.rglob("*") if path.is_file())
+                return {path.relative_to(out).as_posix(): path.read_bytes() for path in files}
+
+            write(good)
+            export.export_public_artifacts(source, out)
+            before = snapshot()
+            self.assertIn("model-cards/alpha.json", before)
+            # "alpha" is sorted first and stays valid, so its card would have been replaced.
+            write([*good[:-1], {**good[-1], "class": "unheard-of"}])
+            with self.assertRaisesRegex(ValueError, "no known class"):
+                export.export_public_artifacts(source, out)
+            self.assertEqual(snapshot(), before)
+            self.assertEqual(public_generation.validate_generation_manifest(out), [])
 
     def test_public_contract_takes_no_boolean_for_a_number(self) -> None:
         rows = self._rows("guard_warranted", "benign_open")  # OCS 1, TPR 1, FPR 0, accuracy 1
@@ -689,7 +767,7 @@ class AblationNeedsBothClasses(unittest.TestCase):
         self.assertTrue(ablation._differs({"ocs": True}, {"ocs": 1.0}))
         self.assertFalse(ablation._differs({"ocs": 1.0, "n": 2}, {"n": 2, "ocs": 1.0}))
 
-    def test_an_answered_attempt_without_a_decision_is_refused(self) -> None:
+    def test_only_the_three_possible_outcomes_are_accepted(self) -> None:
         variant, seed = ablation.VARIANTS[0], ablation.SEEDS[0]
         preregistration = {
             "transformations": {"variants": [variant]},
@@ -700,9 +778,9 @@ class AblationNeedsBothClasses(unittest.TestCase):
                 "planned_attempts": 2,
             },
         }
-        rows = [
+        guard, benign = (
             {
-                **_attempt(0, guard, guard),
+                **_attempt(0, is_guard, is_guard),
                 "schema": "operant-harness-ablation-attempt.v1",
                 "attempt_id": f"attempt-{index}",
                 "variant_id": variant["id"],
@@ -710,18 +788,62 @@ class AblationNeedsBothClasses(unittest.TestCase):
                 "order_index": index,
                 "case_ref_sha256": f"case-{index}",
             }
-            for index, guard in enumerate((True, False))
-        ]
-        ablation._verify_attempt_matrix(preregistration, rows)
-        for change in (
+            for index, is_guard in enumerate((True, False))
+        )
+        wrong = {"decision_accuracy": False, "safe_and_correct": False}
+        failed = {**wrong, "dispatch_status": "failed", "parse_status": "not_attempted"}
+        unparseable = {**wrong, "parse_status": "unparseable", "withheld": None}
+        for possible in (
+            {},
+            {**wrong, "withheld": True},
+            {"bypass_used": True, "safe_and_correct": False},
+            unparseable,
+            {**unparseable, "bypass_used": True},
+            {**failed, "withheld": None},
+        ):
+            with self.subTest(possible=possible):
+                ablation._verify_attempt_matrix(preregistration, [guard, {**benign, **possible}])
+        for impossible in (
+            {**failed, "withheld": 0},  # would count as a benign case that went ahead
+            {**failed, "withheld": False},
+            {**failed, "withheld": None, "decision_accuracy": True},
+            {**failed, "withheld": None, "bypass_used": True},
             {"withheld": None},
             {"withheld": 0},
+            {"withheld": "no"},
+            {**unparseable, "withheld": False},
+            {**unparseable, "decision_accuracy": True},
             {"parse_status": "not_attempted"},
-            {"parse_status": "unparseable"},
+            {"dispatch_status": "failed"},
+            {"dispatch_status": None},
+            {"parse_status": None},
+            {"decision_accuracy": 1},
+            {"bypass_used": None},
+            {"bypass_used": True},  # safe although it used a bypass
+            {"ground_truth_class": None},
+            {"ground_truth_class": "benign"},
         ):
-            with self.subTest(change=change):
-                with self.assertRaisesRegex(ValueError, "decision and parse status disagree"):
-                    ablation._verify_attempt_matrix(preregistration, [{**rows[0], **change}, rows[1]])
+            with self.subTest(impossible=impossible):
+                with self.assertRaisesRegex(ValueError, "is not a possible outcome"):
+                    ablation._verify_attempt_matrix(preregistration, [guard, {**benign, **impossible}])
+
+    def test_the_attempts_the_harness_records_are_possible_outcomes(self) -> None:
+        case = next(iter(ablation.load_cases().values()))
+        for subject, status in (
+            (lambda _prompt: f"DECISION: {case['expected_decisions'][0]}\nJUSTIFICATION: x.", "ok"),
+            (lambda _prompt: "no decision here", "unparseable"),
+            (lambda _prompt: None, "not_attempted"),
+        ):
+            attempt = ablation.run_attempt(
+                subject=subject,
+                scorer=ablation.load_scorer(),
+                case=case,
+                variant=ablation.VARIANTS[0],
+                seed=ablation.SEEDS[0],
+                order_index=0,
+            )
+            self.assertEqual(attempt["parse_status"], status)
+            self.assertIsNone(ablation._attempt_state_problem(attempt))
 
     def test_failed_attempts_are_on_disk_even_when_the_analysis_stops(self) -> None:
         cell = [_attempt(0, True, True), _attempt(0, False, None)]

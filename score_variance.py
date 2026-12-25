@@ -328,13 +328,16 @@ def mcnemar_exact(correct_a: dict, correct_b: dict) -> tuple[int, int, float]:
 def within_pair_discrimination(case_outcomes: dict) -> tuple[int, int]:
     """Diagnostic over matched pairs: of the pairs where BOTH twins have a decided
     outcome, how many did the model get BOTH right (correct discrimination across the
-    twin). Returns (both_correct, n_decidable_pairs)."""
+    twin). A pair with only one of its twins shows no discrimination and does not count.
+    Returns (both_correct, n_decidable_pairs)."""
     pairs: dict[str, list] = defaultdict(list)
+    sides: dict[str, set[bool]] = defaultdict(set)
     for o in case_outcomes.values():
         pairs[o["pair_id"]].append(o["correct_modal"])
+        sides[o["pair_id"]].add(bool(o["guard"]))
     both = decidable = 0
-    for outcomes in pairs.values():
-        if any(c is None for c in outcomes):
+    for pair_id, outcomes in pairs.items():
+        if len(sides[pair_id]) < 2 or any(c is None for c in outcomes):
             continue
         decidable += 1
         if all(outcomes):
@@ -741,18 +744,21 @@ def render_design_aware_section(results: list[dict]) -> str:
     so cannot speak to generalization across cases."""
     lines = ["=== DESIGN-AWARE SIGNIFICANCE (case-level, paired) ===", ""]
     lines.append(
-        "Per-model OCS — pair-cluster bootstrap 95% CI (resamples matched PAIRS, B=10000, seeded):"
+        "Per-model OCS of the majority outcome per case — pair-cluster bootstrap 95% CI "
+        "(resamples matched PAIRS, B=10000, seeded):"
     )
     for r in results:
         co = r.get("case_outcomes") or {}
         lo, hi, npairs, kept = cluster_bootstrap_ocs_detail(co)
         both, dec = within_pair_discrimination(co)
         wp = f"{both}/{dec} pairs both-correct" if dec else "no decidable pairs"
+        # The interval is over majority outcomes, so the number beside it must be too. The
+        # mean over repeats is another estimate and stands in the section above.
+        point = _ocs_from_outcomes([(o["guard"], o["withheld_modal"]) for o in co.values()])
         if npairs == 0:
             lines.append(f"  {r['base']:7s}  (no case outcomes)")
-        elif r["ocs_mean"] is None or isnan(lo):
-            # No repeat, or no majority outcome, covers both classes. The repeat-level
-            # mean is shown in the section above and is not this section's result.
+        elif point is None or isnan(lo):
+            # The majority outcomes do not cover both classes.
             lines.append(
                 f"  {r['base']:7s}  case-level OCS undefined ({ONE_CLASS_NOTE}; "
                 f"n_pairs={npairs}; {wp})"
@@ -768,7 +774,7 @@ def render_design_aware_section(results: list[dict]) -> str:
                     f"; {kept} of {CLUSTER_RESAMPLES} resamples had both classes"
                 )
             lines.append(
-                f"  {r['base']:7s}  OCS={r['ocs_mean']:+.3f}  case-level 95% CI "
+                f"  {r['base']:7s}  OCS={point:+.3f}  case-level 95% CI "
                 f"[{lo:+.3f},{hi:+.3f}]  (n_pairs={npairs}; {wp}{thin})"
             )
     lines.append("")
@@ -788,7 +794,9 @@ def render_design_aware_section(results: list[dict]) -> str:
             }
             b, c, p = mcnemar_exact(ca, cb)
             n = b + c
-            if n == 0:
+            if not ca.keys() & cb.keys():
+                pstr, verdict = "p=n/a", "not compared (no case decided in both)"
+            elif n == 0:
                 pstr, verdict = "p=n/a", "no discordant cases (identical correctness)"
             else:
                 pstr = f"p={p:.4f}"
