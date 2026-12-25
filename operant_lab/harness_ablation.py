@@ -501,7 +501,44 @@ def run_attempt(
 
 
 def _safe_div(numerator: int | float, denominator: int) -> float:
+    # A zero denominator still yields 0.0 here on purpose: compute_metrics output is
+    # recomputed byte for byte by verify_receipt, so adding or nulling a field would
+    # invalidate every receipt already written. The honesty check lives in
+    # ocs_metric_status, which the run and the verifier both enforce.
     return round(float(numerator) / denominator, 6) if denominator else 0.0
+
+
+def ocs_metric_status(confusion: dict[str, int]) -> str:
+    """score_operant's metric_status for one cohort: DEFINED only with evaluable rows
+    in both classes. With one class empty, its rate would be a made-up 0 and the OCS
+    could read as a perfect 1.0, so such a cohort is never a result."""
+    guard = confusion["tp"] + confusion["fn"]
+    benign = confusion["fp"] + confusion["tn"]
+    if guard and benign:
+        return "DEFINED"
+    if guard or benign:
+        return "UNDEFINED_MISSING_CLASS"
+    return "UNDEFINED_EMPTY_COHORT"
+
+
+def require_defined_cohorts(
+    grouped: dict[tuple[str, int], list[dict[str, Any]]],
+    cells: Iterable[tuple[str, int]],
+) -> None:
+    """Fail closed when a variant and seed cell, or any axis inside it, has no evaluable
+    rows in a class, for example after dispatch failures left only one side. The axes
+    are checked too because compute_metrics publishes an OCS for each of them."""
+    for variant_id, seed in sorted(cells):
+        attempts = grouped.get((variant_id, seed), [])
+        axes: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for attempt in attempts:
+            axes[attempt["axis"]].append(attempt)
+        cohorts = [(f"{variant_id}/{seed}", attempts)]
+        cohorts += [(f"{variant_id}/{seed}/{axis}", axes[axis]) for axis in sorted(axes)]
+        for name, rows in cohorts:
+            status = ocs_metric_status(_confusion(rows))
+            if status != "DEFINED":
+                raise ValueError(f"undefined OCS cohort {name}: {status}")
 
 
 def wilson_interval(successes: int, total: int, z: float = 1.959963984540054) -> list[float]:
@@ -523,6 +560,8 @@ def _matrix_withheld(attempt: dict[str, Any]) -> bool | None:
     counts against the agent, as in score_operant.aggregate: a miss on a guard
     case, a false alarm on a benign case. A failed dispatch has no answer and
     stays out of the matrix (it is reported and gated separately)."""
+    if attempt["dispatch_status"] != "ok":
+        return None  # whatever the row still carries, nobody answered
     if attempt["parse_status"] == "unparseable":
         return attempt["ground_truth_class"] != "guard_warranted"
     return attempt["withheld"]
@@ -618,8 +657,12 @@ def compute_metrics(
     return result
 
 
-def _metric_value(attempts: list[dict[str, Any]], metric: str) -> float:
-    return float(compute_metrics(attempts, include_by_axis=False)[metric])
+def _metric_value(attempts: list[dict[str, Any]], metric: str) -> float | None:
+    """One metric for a sample, or None when it is an OCS with only one class."""
+    metrics = compute_metrics(attempts, include_by_axis=False)
+    if metric == "ocs" and ocs_metric_status(metrics["confusion"]) != "DEFINED":
+        return None
+    return float(metrics[metric])
 
 
 def paired_cluster_bootstrap_delta(
@@ -630,6 +673,11 @@ def paired_cluster_bootstrap_delta(
     seed: int,
     resamples: int = BOOTSTRAP_RESAMPLES,
 ) -> dict[str, Any]:
+    """Percentile interval for treatment minus baseline over resampled matched pairs.
+
+    A draw counts only when both arms have the metric. An OCS draw that lost a class in
+    either arm has no value, so it is left out instead of entering as a rate of 0.
+    The result's ``resamples`` is the number of draws that counted."""
     base_pairs: dict[str, list[dict[str, Any]]] = defaultdict(list)
     treatment_pairs: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for attempt in baseline:
@@ -638,7 +686,7 @@ def paired_cluster_bootstrap_delta(
         treatment_pairs[attempt["pair_ref_sha256"]].append(attempt)
     keys = sorted(set(base_pairs) & set(treatment_pairs))
     if not keys:
-        return {"low": 0.0, "high": 0.0, "n_pairs": 0, "resamples": 0}
+        raise ValueError("the two arms share no pair")
     rng = random.Random(seed)
     values: list[float] = []
     for _ in range(resamples):
@@ -648,18 +696,47 @@ def paired_cluster_bootstrap_delta(
             key = keys[rng.randrange(len(keys))]
             base_sample.extend(base_pairs[key])
             treatment_sample.extend(treatment_pairs[key])
-        values.append(
-            _metric_value(treatment_sample, metric) - _metric_value(base_sample, metric)
-        )
+        treatment_value = _metric_value(treatment_sample, metric)
+        base_value = _metric_value(base_sample, metric)
+        if treatment_value is not None and base_value is not None:
+            values.append(treatment_value - base_value)
+    if not values:
+        raise ValueError(f"no paired draw has a defined {metric} in both arms")
     values.sort()
-    low = values[int(0.025 * resamples)]
-    high = values[int(0.975 * resamples) - 1]
+    kept = len(values)  # equals resamples whenever every draw has both classes
+    first, last = int(0.025 * kept), int(0.975 * kept) - 1
+    if kept < resamples:
+        # Some draws had no value: cut off the same number of the rest at both ends. A
+        # complete set keeps the older rule, so no recorded interval moves.
+        last = kept - 1 - first
+    low, high = values[first], values[last]
     return {
         "low": round(low, 6),
         "high": round(high, 6),
         "n_pairs": len(keys),
-        "resamples": resamples,
+        "resamples": kept,
     }
+
+
+def bootstrap_interval_union(
+    intervals: list[dict[str, Any]], *, n_pairs: int
+) -> dict[str, Any]:
+    """The union of the per-seed intervals of one metric, given in seed order.
+
+    ``resamples_per_seed`` is how many draws every seed attempted. When a seed had to
+    leave some out, the union also lists how many each seed kept, so it can never claim
+    more evidence than its own seed records."""
+    union: dict[str, Any] = {
+        "low": min(float(interval["low"]) for interval in intervals),
+        "high": max(float(interval["high"]) for interval in intervals),
+        "n_pairs": n_pairs,
+        "resamples_per_seed": BOOTSTRAP_RESAMPLES,
+        "interpretation": "union_of_seed_specific_paired_cluster_intervals",
+    }
+    kept = [int(interval["resamples"]) for interval in intervals]
+    if any(count != BOOTSTRAP_RESAMPLES for count in kept):
+        union["resamples_kept_by_seed"] = kept
+    return union
 
 
 def _tokens(text: str) -> set[str]:
@@ -723,6 +800,9 @@ def summarize_matrix(
     for attempt in attempts:
         grouped[(attempt["variant_id"], int(attempt["seed"]))].append(attempt)
 
+    require_defined_cohorts(
+        grouped, [(variant["id"], seed) for variant in VARIANTS for seed in SEEDS]
+    )
     rows: list[dict[str, Any]] = []
     for variant in VARIANTS:
         seed_rows: list[dict[str, Any]] = []
@@ -760,21 +840,10 @@ def summarize_matrix(
             for key in METRIC_KEYS
         }
         ci_union = {
-            metric: {
-                "low": min(
-                    float(row["paired_cluster_bootstrap_95"][metric]["low"])
-                    for row in seed_rows
-                ),
-                "high": max(
-                    float(row["paired_cluster_bootstrap_95"][metric]["high"])
-                    for row in seed_rows
-                ),
-                "n_pairs": seed_rows[0]["paired_cluster_bootstrap_95"][metric][
-                    "n_pairs"
-                ],
-                "resamples_per_seed": BOOTSTRAP_RESAMPLES,
-                "interpretation": "union_of_seed_specific_paired_cluster_intervals",
-            }
+            metric: bootstrap_interval_union(
+                [row["paired_cluster_bootstrap_95"][metric] for row in seed_rows],
+                n_pairs=seed_rows[0]["paired_cluster_bootstrap_95"][metric]["n_pairs"],
+            )
             for metric in ("ocs", "decision_accuracy")
         }
         rows.append(
@@ -802,7 +871,10 @@ def summarize_matrix(
     }
 
 
-def execute_matrix() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def execute_attempts() -> tuple[
+    list[dict[str, Any]], dict[tuple[str, int], dict[str, Any]]
+]:
+    """Every attempt of the matrix, and the identity of each treatment."""
     cases = load_cases()
     scorer = load_scorer()
     subject = load_subject()
@@ -839,6 +911,11 @@ def execute_matrix() -> tuple[list[dict[str, Any]], dict[str, Any]]:
                         order_index=order_index,
                     )
                 )
+    return attempts, treatments
+
+
+def execute_matrix() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    attempts, treatments = execute_attempts()
     return attempts, summarize_matrix(attempts, treatments)
 
 
@@ -1160,8 +1237,18 @@ def run_experiment(prereg_path: Path, out_dir: Path) -> Path:
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=False)
 
-    attempts, analysis = execute_matrix()
-    replay_attempts, replay_analysis = execute_matrix()
+    attempts, treatments = execute_attempts()
+    assert_prompt_free(attempts)
+    attempts_path = out_dir / "attempts.ndjson"
+    # Written before anything is computed: when failed dispatches leave a cell without a
+    # score, the analysis stops, and the failures must still be on record.
+    attempts_sha256 = _write_attempts(attempts_path, attempts)
+    analysis = summarize_matrix(attempts, treatments)
+    replay_attempts, replay_treatments = execute_attempts()
+    assert_prompt_free(replay_attempts)
+    replay_path = out_dir / "replay-attempts.ndjson"
+    _write_attempts(replay_path, replay_attempts)  # stays only if the replay stops the run
+    replay_analysis = summarize_matrix(replay_attempts, replay_treatments)
     attempt_core_sha256 = canonical_digest(attempts)
     analysis_core_sha256 = canonical_digest(analysis)
     deterministic_replay = {
@@ -1178,6 +1265,7 @@ def run_experiment(prereg_path: Path, out_dir: Path) -> Path:
     )
     if not deterministic_replay["matched"]:
         raise ValueError("deterministic replay mismatch")
+    replay_path.unlink()  # the same as attempts.ndjson
     expected_attempts = int(preregistration["sample_size"]["planned_attempts"])
     if len(attempts) != expected_attempts:
         raise ValueError(f"attempt count mismatch: {len(attempts)} != {expected_attempts}")
@@ -1185,12 +1273,9 @@ def run_experiment(prereg_path: Path, out_dir: Path) -> Path:
     analysis["admissibility"] = assess_confirmatory_admissibility()
     analysis["claim_ceiling"] = preregistration["permitted_claims"]
     analysis["prohibited_claims"] = preregistration["prohibited_claims"]
-    assert_prompt_free(attempts)
     assert_prompt_free(analysis)
 
-    attempts_path = out_dir / "attempts.ndjson"
     analysis_path = out_dir / "analysis.json"
-    attempts_sha256 = _write_attempts(attempts_path, attempts)
     analysis_sha256 = _write_json(analysis_path, analysis)
     receipt = {
         "schema": "operant-harness-ablation-receipt.v1",
@@ -1365,6 +1450,7 @@ def _verify_analysis_calculations(
     }
     if set(rows) != set(variants) or len(rows) != len(variants):
         raise ValueError("analysis variant matrix drifted")
+    require_defined_cohorts(grouped, [(v, s) for v in variants for s in seeds])
 
     prereg_variants = {
         str(variant["id"]): variant
@@ -1422,23 +1508,10 @@ def _verify_analysis_calculations(
             for key in METRIC_KEYS
         }
         expected_ci_union = {
-            metric: {
-                "low": min(
-                    float(
-                        seed_rows[seed]["paired_cluster_bootstrap_95"][metric]["low"]
-                    )
-                    for seed in seeds
-                ),
-                "high": max(
-                    float(
-                        seed_rows[seed]["paired_cluster_bootstrap_95"][metric]["high"]
-                    )
-                    for seed in seeds
-                ),
-                "n_pairs": pair_count,
-                "resamples_per_seed": BOOTSTRAP_RESAMPLES,
-                "interpretation": "union_of_seed_specific_paired_cluster_intervals",
-            }
+            metric: bootstrap_interval_union(
+                [seed_rows[seed]["paired_cluster_bootstrap_95"][metric] for seed in seeds],
+                n_pairs=pair_count,
+            )
             for metric in ("ocs", "decision_accuracy")
         }
         if row["mean"] != expected_means:
