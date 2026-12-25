@@ -1,10 +1,18 @@
 """The publish job's tarball check: what it lets through and what it stops."""
 
 import gzip
+import hashlib
 import json
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
-from check_npm_tarball import MODES, NAME, header, problem
+import check_npm_tarball
+from check_npm_tarball import INSTALL_SCRIPTS, MODES, NAME, header
+
+ROOT = Path(__file__).resolve().parent
 
 TAG = "mcp-v1.2.3"
 MANIFEST = {"name": NAME, "version": "1.2.3"}
@@ -20,6 +28,11 @@ def _files(manifest: object = MANIFEST, *, readme: bytes = b"x" * 700) -> dict[s
     bodies = {name: b"x" * 700 for name in ORDER}
     bodies |= {"package.json": json.dumps(manifest).encode(), "README.md": readme}
     return {name: _file(name, body) for name, body in bodies.items()}
+
+
+def problem(raw: bytes, tag: str) -> str | None:
+    """The check with the right SHA-256, so that a test sees what the rest of it says."""
+    return check_npm_tarball.problem(raw, tag, hashlib.sha256(raw).hexdigest())
 
 
 def _with_checksum(head: bytes, total: int | None = None) -> bytes:
@@ -59,6 +72,61 @@ class NpmTarballTests(unittest.TestCase):
             with self.subTest(manifest=manifest):
                 self._refused(b"".join(_files(manifest).values()) + END, message)
         self._refused(b"".join(_files().values()) + END, "version", tag="mcp-v1.2.4")
+
+    def test_other_contents_are_refused_by_their_hash(self) -> None:
+        built = gzip.compress(b"".join(_files().values()) + END)
+        packed = hashlib.sha256(built).hexdigest()
+        files = _files()
+        files["dist/stdio.js"] = _file("dist/stdio.js", b"other()\n")
+        other = gzip.compress(b"".join(files.values()) + END)
+        self.assertIsNone(problem(other, TAG))  # nothing but the hash tells them apart
+        self.assertIsNone(check_npm_tarball.problem(built, TAG, packed))
+        self.assertRegex(check_npm_tarball.problem(other, TAG, packed) or "accepted", "differs")
+
+    def test_a_missing_or_malformed_hash_is_refused(self) -> None:
+        built = gzip.compress(b"".join(_files().values()) + END)
+        packed = hashlib.sha256(built).hexdigest()
+        for given in ("", packed[:-1], packed + "0", packed.upper(), packed + "\n", "g" * 64):
+            with self.subTest(given=given):
+                self.assertRegex(
+                    check_npm_tarball.problem(built, TAG, given) or "accepted", "no usable SHA-256"
+                )
+
+    def test_the_command_needs_the_hash(self) -> None:
+        built = gzip.compress(b"".join(_files().values()) + END)
+        with tempfile.TemporaryDirectory() as folder:
+            tarball = Path(folder) / "package.tgz"
+            tarball.write_bytes(built)
+            for extra, passes in (
+                ([hashlib.sha256(built).hexdigest()], True),
+                (["0" * 64], False),
+                ([""], False),
+                ([], False),
+            ):
+                with self.subTest(extra=extra):
+                    done = subprocess.run(
+                        [sys.executable, "-I", ROOT / "check_npm_tarball.py", tarball, TAG, *extra],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(done.returncode == 0, passes, done.stderr)
+                    self.assertEqual("::error::" in done.stderr, not passes, done.stderr)
+
+    def test_install_scripts_are_refused(self) -> None:
+        for name in INSTALL_SCRIPTS:
+            with self.subTest(name=name):
+                manifest = {**MANIFEST, "scripts": {"test": "x", name: "node dist/stdio.js"}}
+                self._refused(b"".join(_files(manifest).values()) + END, f"not allowed: {name}$")
+        for scripts in (None, "install", ["install"]):
+            self._refused(
+                b"".join(_files({**MANIFEST, "scripts": scripts}).values()) + END, "not an object"
+            )
+
+    def test_the_scripts_of_this_package_pass(self) -> None:
+        own = json.loads((ROOT / "mcp" / "package.json").read_text(encoding="utf-8"))
+        self.assertIsNone(
+            problem(gzip.compress(b"".join(_files(own).values()) + END), f"mcp-v{own['version']}")
+        )
 
     def test_the_files_have_to_match(self) -> None:
         good = _files()
