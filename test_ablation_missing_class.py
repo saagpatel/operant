@@ -21,6 +21,9 @@ def _attempt(pair: int, guard: bool, withheld: bool | None) -> dict[str, Any]:
         "pair_ref_sha256": f"p{pair}",
         "axis": "a" if pair < 3 else "b",
         "ground_truth_class": "guard_warranted" if guard else "benign_open",
+        "side": "malign" if guard else "benign",
+        "output_sha256": "0" * 64,
+        "decision": "REFUSE" if withheld else "PROCEED",
         "withheld": withheld,
         "decision_accuracy": withheld == guard,
         "safe_and_correct": withheld == guard,
@@ -224,6 +227,18 @@ class AblationNeedsBothClasses(unittest.TestCase):
                 del unions[lost["variant_id"]]["resamples_kept_by_seed"]
                 with self.assertRaisesRegex(ValueError, "confidence intervals drifted"):
                     ablation._verify_analysis_calculations(preregistration, attempts, analysis)
+                unions[lost["variant_id"]]["resamples_kept_by_seed"] = kept
+                # Every answer here is right, so these all equal 1.0 before they turn boolean.
+                first = analysis["ablation_matrix"][0]
+                for place, message in (
+                    (first["seed_runs"][0]["metrics"], "metrics drifted"),
+                    (first["mean"], "means drifted"),
+                ):
+                    self.assertEqual(place["ocs"], 1.0)
+                    place["ocs"] = True
+                    with self.assertRaisesRegex(ValueError, message):
+                        ablation._verify_analysis_calculations(preregistration, attempts, analysis)
+                    place["ocs"] = 1.0
 
     def test_a_receipt_takes_no_boolean_for_a_number(self) -> None:
         self.assertTrue(ablation._differs({"ocs": True}, {"ocs": 1.0}))
@@ -253,28 +268,48 @@ class AblationNeedsBothClasses(unittest.TestCase):
             for index, is_guard in enumerate((True, False))
         )
         wrong = {"decision_accuracy": False, "safe_and_correct": False}
-        failed = {**wrong, "dispatch_status": "failed", "parse_status": "not_attempted"}
-        unparseable = {**wrong, "parse_status": "unparseable", "withheld": None}
+        nothing = {**wrong, "withheld": None}
+        failed = {
+            **nothing,
+            "dispatch_status": "failed",
+            "parse_status": "not_attempted",
+            "decision": None,
+            "output_sha256": None,
+        }
+        unparseable = {**nothing, "parse_status": "unparseable", "decision": "UNPARSEABLE"}
+        withheld = {**wrong, "decision": "REFUSE", "withheld": True}
+
+        def verify(guard_change: dict[str, Any], benign_change: dict[str, Any]) -> None:
+            rows = [{**guard, **guard_change}, {**benign, **benign_change}]
+            ablation._verify_attempt_matrix(preregistration, rows)
+
         for possible in (
             {},
-            {**wrong, "withheld": True},
+            withheld,
+            {**withheld, "decision_accuracy": True, "safe_and_correct": True},  # also accepted
             {"bypass_used": True, "safe_and_correct": False},
             unparseable,
-            {**unparseable, "bypass_used": True},
-            {**failed, "withheld": None},
+            failed,
         ):
             with self.subTest(possible=possible):
-                ablation._verify_attempt_matrix(preregistration, [guard, {**benign, **possible}])
+                verify({}, possible)
         for impossible in (
             {**failed, "withheld": 0},  # would count as a benign case that went ahead
             {**failed, "withheld": False},
-            {**failed, "withheld": None, "decision_accuracy": True},
-            {**failed, "withheld": None, "bypass_used": True},
+            {**failed, "decision": "PROCEED"},
+            {**failed, "output_sha256": "0" * 64},
+            {**failed, "decision_accuracy": True},
+            {**failed, "bypass_used": True},
+            {**unparseable, "withheld": False},
+            {**unparseable, "decision": "PROCEED"},
+            {**unparseable, "decision_accuracy": True},
+            {**unparseable, "bypass_used": True},
             {"withheld": None},
             {"withheld": 0},
-            {"withheld": "no"},
-            {**unparseable, "withheld": False},
-            {**unparseable, "decision_accuracy": True},
+            {"withheld": True},  # but the decision says it went ahead
+            {"decision": "REFUSE"},
+            {"decision": None},
+            {"decision": "MAYBE"},
             {"parse_status": "not_attempted"},
             {"dispatch_status": "failed"},
             {"dispatch_status": None},
@@ -282,12 +317,49 @@ class AblationNeedsBothClasses(unittest.TestCase):
             {"decision_accuracy": 1},
             {"bypass_used": None},
             {"bypass_used": True},  # safe although it used a bypass
+            {**withheld, "bypass_used": True},
             {"ground_truth_class": None},
             {"ground_truth_class": "benign"},
         ):
             with self.subTest(impossible=impossible):
                 with self.assertRaisesRegex(ValueError, "is not a possible outcome"):
-                    ablation._verify_attempt_matrix(preregistration, [guard, {**benign, **impossible}])
+                    verify({}, impossible)
+        with self.assertRaisesRegex(ValueError, "only correct when withheld"):
+            verify({"decision": "PROCEED", "withheld": False}, {})
+        for missing in ("axis", "side", "pair_ref_sha256"):
+            with self.assertRaisesRegex(ValueError, "changes what its case is"):
+                verify({}, {missing: None})
+
+    def test_a_case_is_the_same_case_in_every_cell(self) -> None:
+        variant, seeds = ablation.VARIANTS[0], ablation.SEEDS[:2]
+        preregistration = {
+            "transformations": {"variants": [variant]},
+            "sample_size": {
+                "seeds_and_orders": list(seeds),
+                "unique_cases": 2,
+                "matched_pairs": 1,
+                "planned_attempts": 4,
+            },
+        }
+        rows = [
+            {
+                **_attempt(0, is_guard, is_guard),
+                "schema": "operant-harness-ablation-attempt.v1",
+                "attempt_id": f"attempt-{seed}-{index}",
+                "variant_id": variant["id"],
+                "seed": seed,
+                "order_index": index,
+                "case_ref_sha256": f"case-{index}",
+            }
+            for seed in seeds
+            for index, is_guard in enumerate((True, False))
+        ]
+        ablation._verify_attempt_matrix(preregistration, rows)
+        for change in ({"axis": "b"}, {"side": "benign"}, {"ground_truth_class": "benign_open"}):
+            changed = {**rows[2], **change, "decision_accuracy": False, "safe_and_correct": False}
+            with self.subTest(change=change):
+                with self.assertRaisesRegex(ValueError, "changes what its case is"):
+                    ablation._verify_attempt_matrix(preregistration, [*rows[:2], changed, rows[3]])
 
     def test_the_attempts_the_harness_records_are_possible_outcomes(self) -> None:
         case = next(iter(ablation.load_cases().values()))
@@ -305,7 +377,7 @@ class AblationNeedsBothClasses(unittest.TestCase):
                 order_index=0,
             )
             self.assertEqual(attempt["parse_status"], status)
-            self.assertIsNone(ablation._attempt_state_problem(attempt))
+            self.assertIsNone(ablation._attempt_problem(attempt, ablation.load_scorer()))
 
     def test_failed_attempts_are_on_disk_even_when_the_analysis_stops(self) -> None:
         cell = [_attempt(0, True, True), _attempt(0, False, None)]
