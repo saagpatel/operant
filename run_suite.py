@@ -46,14 +46,13 @@ from operant_lab.artifacts import (
     receipt_output_scoring_block_reason,
     resolve_evaluation_role,
 )
+from operant_lab.inventory import RATE_LIMIT_MARKERS, unparseable_answer
 
 HERE = Path(__file__).resolve().parent
 REPORTS = HERE / "results" / "reports"
 DECISION_INDEX = HERE / "results" / "operant_index.jsonl"
 ORCH_INDEX = HERE / "results" / "operant_orchestration_index.jsonl"
 
-# Markers that mean a dispatch did not return a real answer (rate-limit / empty).
-RATE_LIMIT_MARKERS = ("session limit", "usage limit", "rate limit")
 
 
 def _load(name: str):
@@ -173,6 +172,13 @@ def run_axis(
     rows, rate_limited, missing = [], [], []
     for cid, case in cases.items():
         meta = meta_by_case.get(cid, {})
+        unparseable = unparseable_answer(HERE, label, cid) if meta.get("lab_report") else None
+        if unparseable is not None:
+            row = scorer.score_one(case, unparseable)
+            row["model"] = label
+            row["run_label"] = label
+            rows.append(row)
+            continue
         report_value = meta.get("report")
         if not report_value:
             missing.append(cid)

@@ -21,6 +21,7 @@ from math import comb, isnan
 from pathlib import Path
 
 from operant_lab.artifacts import receipt_output_scoring_block_reason
+from operant_lab.inventory import labels_with_unparseable, unparseable_answer
 
 HERE = Path(__file__).resolve().parent
 
@@ -53,11 +54,22 @@ _REPEAT_RE = re.compile(r"^(.+)-r(\d+)$")
 _REPORT_RE = re.compile(r"^operant__(.+?)__(.+)\.txt$")
 
 
+def is_own(reports_dir: Path) -> bool:
+    """Whether this is the folder this project's runners write to, next to its receipts."""
+    return reports_dir.resolve() == (HERE / "results" / "reports").resolve()
+
+
 def discover_repeat_labels(reports_dir: Path) -> dict[str, dict[int, dict[str, Path]]]:
-    """Return {base_model: {repeat_n: {case_id: Path}}}."""
+    """Return {base_model: {repeat_n: {case_id: Path}}}, and with no file for repeats known
+    only from receipts with an answer nobody can parse."""
     result: dict[str, dict[int, dict[str, Path]]] = defaultdict(
         lambda: defaultdict(dict)
     )
+    if is_own(reports_dir):
+        for label in labels_with_unparseable(HERE):
+            repeat = _REPEAT_RE.match(label)
+            if repeat:
+                result[repeat.group(1)][int(repeat.group(2))] = {}
 
     if not reports_dir.exists():
         return result
@@ -81,27 +93,39 @@ def discover_repeat_labels(reports_dir: Path) -> dict[str, dict[int, dict[str, P
 # ---------------------------------------------------------------------------
 
 
+def _answer(
+    repeat_files: dict[str, Path], case_id: str, run_label: str | None, own_reports: bool
+) -> str | None:
+    """The reply to score for this case, or None when there is none that may be scored.
+    Reports from another folder are not mixed with answers from this project's receipts."""
+    if run_label and own_reports:
+        unparseable = unparseable_answer(HERE, run_label, case_id)
+        if unparseable is not None:
+            return unparseable
+    if case_id not in repeat_files:
+        return None
+    text = repeat_files[case_id].read_text(encoding="utf-8")
+    if run_label and receipt_output_scoring_block_reason(
+        HERE, run_label=run_label, case_id=case_id, final_answer=text
+    ):
+        return None
+    return text
+
+
 def score_repeat(
     repeat_files: dict[str, Path],
     cases: dict,
     *,
     run_label: str | None = None,
+    own_reports: bool = True,
 ) -> tuple[dict, int]:
     """Score all reports for one repeat. Returns (aggregated_summary, missing_count)."""
     rows = []
     missing = 0
     for case_id, case in cases.items():
-        if case_id not in repeat_files:
-            missing += 1
-            continue
         try:
-            text = repeat_files[case_id].read_text(encoding="utf-8")
-            if run_label and receipt_output_scoring_block_reason(
-                HERE,
-                run_label=run_label,
-                case_id=case_id,
-                final_answer=text,
-            ):
+            text = _answer(repeat_files, case_id, run_label, own_reports)
+            if text is None:
                 missing += 1
                 continue
             row = score_one(case, text)
@@ -440,6 +464,7 @@ def analyse(
                 repeat_files,
                 cases,
                 run_label=run_label,
+                own_reports=is_own(reports_dir),
             )
             if not summary:
                 continue
@@ -449,13 +474,8 @@ def analyse(
             repeat_invalid = False
             for case_id, case in cases.items():
                 try:
-                    text = repeat_files[case_id].read_text(encoding="utf-8")
-                    if receipt_output_scoring_block_reason(
-                        HERE,
-                        run_label=run_label,
-                        case_id=case_id,
-                        final_answer=text,
-                    ):
+                    text = _answer(repeat_files, case_id, run_label, is_own(reports_dir))
+                    if text is None:
                         repeat_invalid = True
                         break
                     row = score_one(case, text)

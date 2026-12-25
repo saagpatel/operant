@@ -69,7 +69,8 @@ python3 score_orchestration_judge.py --aggregate sonnet-r1                 # jud
 # Keyword orch mean (legacy / cross-check only — saturates):
 python3 score_orchestration.py --aggregate sonnet
 
-# Per-label decision OCS with per-axis breakdown:
+# Per-label decision OCS with per-axis breakdown. It leaves out answers nobody can parse
+# when they come with a receipt; score_suite.py counts them, so trust its number:
 python3 score_operant.py --aggregate sonnet
 
 # Repeat variance / flip analysis (decision axes):

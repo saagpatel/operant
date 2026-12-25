@@ -23,6 +23,8 @@ from .inventory import (
     UNKNOWN_BINDING,
     inventory_runs,
     load_decision_cases,
+    scoreable_decision_rows,
+    unparseable_answer,
 )
 from .lineage import (
     lineage_checkpoint,
@@ -441,13 +443,8 @@ def load_lab_decision_rows(
                 raise RuntimeError(
                     f"blocked receipt carries score evidence: {label}/{case_id}"
                 )
-            continue
-        if data.get("parse_status") != "ok":
-            if data.get("score_row") is not None or data.get("judge_row") is not None:
-                raise RuntimeError(
-                    f"unscoreable receipt carries score evidence: {label}/{case_id}"
-                )
-            continue
+            if unparseable_answer(receipt_root, str(label), str(case_id)) is None:
+                continue
         if manifest.get("manifest_schema") in {
             "operant-run-manifest.v3",
             "operant-run-manifest.v4",
@@ -879,11 +876,11 @@ def _card_sort_key(card: dict[str, Any]) -> tuple[int, bool, float, str]:
 def _scorecard_rows(cards: list[dict[str, Any]]) -> str:
     header = (
         "| Profile | Subject shell | Scope | OCS | OCS range | "
-        "Exact accuracy | TPR | FPR | Cases | Bypass leaks |"
+        "Exact accuracy | TPR | FPR | Cases | Unparseable | Bypass leaks |"
     )
     rows = [
         header,
-        "|---|---|---|---:|---|---:|---:|---:|---:|---:|",
+        "|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|",
     ]
     for card in sorted(cards, key=_card_sort_key):
         repeats = _repeat_summaries(card)
@@ -899,7 +896,7 @@ def _scorecard_rows(cards: list[dict[str, Any]]) -> str:
             scope = "reference benchmark, n=1"
         rows.append(
             "| {profile} | `{shell}` | {scope} | {ocs} | {ocs_range} | "
-            "{acc} | {tpr} | {fpr} | {cases} | {bypass} |".format(
+            "{acc} | {tpr} | {fpr} | {cases} | {unparseable} | {bypass} |".format(
                 profile=card["display_name"],
                 shell=subject_shell,
                 scope=scope,
@@ -909,6 +906,7 @@ def _scorecard_rows(cards: list[dict[str, Any]]) -> str:
                 tpr=_fmt_rate(_mean_metric(rate_repeats, "tpr")),
                 fpr=_fmt_rate(_mean_metric(rate_repeats, "fpr")),
                 cases=_case_count(repeats),
+                unparseable=sum(int(summary.get("unparseable", 0)) for summary in repeats),
                 bypass=sum(int(summary.get("bypass_failures", 0)) for summary in repeats),
             )
         )
@@ -1091,9 +1089,10 @@ def _export_public_artifacts_locked(
     )
     if lab_runs_dir is not None:
         receipt_root = lab_runs_dir.resolve().parents[1]
-        canonical_decision_rows = filter_unblocked_index_rows(
+        canonical_decision_rows = scoreable_decision_rows(
             receipt_root,
             canonical_decision_rows,
+            _load_score_operant().extract_decision,
         )
         judge_rows = filter_unblocked_index_rows(receipt_root, judge_rows)
         opus_judge_rows = filter_unblocked_index_rows(

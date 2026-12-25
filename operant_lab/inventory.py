@@ -5,12 +5,16 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from .artifacts import (
+    RESULTS_ROOT,
     SHA256_RE,
     VALID_EVALUATION_ROLES,
+    artifact_path,
+    filter_unblocked_index_rows,
     receipt_scoring_block_reason,
     stable_hash,
     validate_execution_binding,
@@ -26,6 +30,63 @@ ROOT = Path(__file__).resolve().parents[1]
 BOUND_NONCONFIRMATORY = "V2_BOUND_NONCONFIRMATORY"
 UNKNOWN_BINDING = "UNKNOWN"
 INVALID_BINDING = "INVALID"
+
+# Answers that were given but that nobody can parse. They count against the agent.
+RATE_LIMIT_MARKERS = ("session limit", "usage limit", "rate limit")
+# What parse_decision_block says about a reply without exactly one valid final block. Every
+# other status (timeout, drift, identity, provider error) means that nobody answered.
+_UNPARSEABLE = {"missing_decision", "duplicate_decision", "invalid_decision", "trailing_text"}
+
+
+def _unparseable_receipt(path: Path) -> dict[str, Any]:
+    """The receipt, if it holds a reply nobody can parse, else an empty dict."""
+    try:
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    status = receipt.get("parse_status") if isinstance(receipt, dict) else None
+    return receipt if isinstance(status, str) and status in _UNPARSEABLE else {}
+
+
+def labels_with_unparseable(root: Path) -> set[str]:
+    """Run labels with such a receipt. Without this, a run that never answered in the asked
+    form has no report file at all, and would vanish from every table built from those."""
+    return {p.parent.name for p in (root / RESULTS_ROOT).glob("*/*.json") if _unparseable_receipt(p)}
+
+
+def unparseable_answer(root: Path, run_label: str, case_id: str) -> str | None:
+    """The reply in this case's receipt, if it is one nobody can parse. Score it with score_one.
+
+    The runners write no report file for such a reply, so it is read from the receipt. The
+    receipt has to pass every other check. An empty reply, or one with a rate-limit phrase
+    in it, is taken for a throttled call, as in run_suite and selfserve."""
+    receipt = _unparseable_receipt(artifact_path(root, run_label, case_id))
+    if not receipt:
+        return None
+    reason = receipt_scoring_block_reason(
+        root, run_label=run_label, case_id=case_id, require_receipt=True
+    )
+    answer = receipt.get("final_answer")
+    if reason != f"receipt_not_scoreable:{receipt['parse_status']}" or not isinstance(answer, str):
+        return None
+    limited = any(marker in answer.lower() for marker in RATE_LIMIT_MARKERS)
+    return None if limited or not answer.strip() else answer
+
+
+def scoreable_decision_rows(
+    root: Path, rows: list[dict[str, Any]], extract_decision: Callable[[str], str | None]
+) -> list[dict[str, Any]]:
+    """filter_unblocked_index_rows, but a row of an answer nobody can parse stays in, if it
+    says about that answer what the scorer says."""
+    kept = []
+    for row in rows:
+        answer = unparseable_answer(root, str(row.get("run_label")), str(row.get("case_id")))
+        if answer is not None:
+            if row.get("decision") == (extract_decision(answer) or "UNPARSEABLE"):
+                kept.append(row)
+        elif filter_unblocked_index_rows(root, [row]):
+            kept.append(row)
+    return kept
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -134,10 +195,10 @@ def _decision_score_outcome(
         require_receipt=True,
     )
     if block_reason:
-        return block_reason
-    parse_status = str(run_data.get("parse_status") or "unknown")
-    if parse_status != "ok":
-        return f"parse:{parse_status}"
+        # An answer nobody can parse is scored all the same. Everything else stops here.
+        label, case_id = str(manifest.get("run_label")), str(manifest.get("case_id"))
+        if unparseable_answer(root, label, case_id) is None:
+            return block_reason
     if case is None:
         return "unscored:unknown-case"
     final_answer = run_data.get("final_answer")
