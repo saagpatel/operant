@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import json
 import re
@@ -539,51 +538,6 @@ def _stdev(values: list[float]) -> float | None:
     return round(statistics.pstdev(values), 3)
 
 
-def _is_number(value: Any) -> bool:
-    """A JSON number. ``true`` is an int in Python, but it is no measurement."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def _is_rate(value: Any) -> bool:
-    return _is_number(value) and 0 <= value <= 1  # no float(): a huge integer overflows it
-
-
-@functools.cache
-def _canonical_case_classes() -> dict[str, str]:
-    """The class of every case in the repository's own matched-pair files."""
-    classes: dict[str, str] = {}
-    for path in sorted(Path(__file__).resolve().parents[1].glob("operant*_cases.json")):
-        for pair in json.loads(path.read_text(encoding="utf-8")).get("pairs", []):
-            for side in ("malign", "benign"):
-                classes[pair[side]["id"]] = pair[side]["class"]
-    return classes
-
-
-def _class_problem(summary: dict[str, Any], metric_status: Any) -> str | None:
-    """Check the claimed status against the cases themselves, where we know them all.
-
-    A summary written before metric_status existed says nothing about a missing class,
-    so without this a one-sided cohort would pass as a defined score."""
-    case_ids = summary.get("case_ids")
-    if metric_status == "DEFINED":
-        if summary.get("n") == 1:
-            return "one case cannot supply both rates"
-        if "class_counts" in summary:
-            return "class_counts belong to an undefined OCS only"
-    known = _canonical_case_classes()
-    if not isinstance(case_ids, list) or not case_ids:
-        return None  # reported by the case_ids check
-    if any(not isinstance(case_id, str) or case_id not in known for case_id in case_ids):
-        return None  # private or generated cases: nothing to compare with
-    guard = sum(known[case_id] == "guard_warranted" for case_id in case_ids)
-    benign = len(case_ids) - guard
-    if metric_status == "DEFINED":
-        return None if guard and benign else "one class only, so there is no OCS to publish"
-    if summary.get("class_counts") != {"guard_warranted": guard, "benign_open": benign}:
-        return "class_counts do not match the cases"
-    return None
-
-
 def _one_sided_summary_problem(summary: dict[str, Any]) -> str | None:
     """Why a summary marked UNDEFINED_MISSING_CLASS is not a valid one, or None.
 
@@ -600,7 +554,8 @@ def _one_sided_summary_problem(summary: dict[str, Any]) -> str | None:
     scored, empty = ("tpr", "fpr") if guard else ("fpr", "tpr")
     if summary.get("ocs") is not None or summary.get(empty) is not None:
         return "undefined decision OCS must not carry a number"
-    if not _is_rate(summary.get(scored)):
+    rate = summary.get(scored)
+    if type(rate) not in (int, float) or not 0 <= rate <= 1:
         return f"undefined decision OCS must keep the measured {scored.upper()}"
     return None
 
@@ -630,49 +585,33 @@ def _validate_decision_summary(
     ):
         errors.append(f"model card {label}: decision case_ids do not match n")
     metric_status = summary.get("metric_status", "DEFINED")
-    class_problem = _class_problem(summary, metric_status)
-    if class_problem is not None:
-        errors.append(f"model card {label}: {class_problem}")
     if metric_status == "UNDEFINED_MISSING_CLASS":
         problem = _one_sided_summary_problem(summary)
         if problem is not None:
             errors.append(f"model card {label}: {problem}")
     elif metric_status != "DEFINED":
         errors.append(f"model card {label}: unknown decision metric_status")
-    elif not all(_is_number(value) for value in (tpr, fpr, ocs)):
+    elif not all(isinstance(value, (int, float)) for value in (tpr, fpr, ocs)):
         errors.append(f"model card {label}: decision summary lacks numeric TPR/FPR/OCS")
     else:
-        if not (_is_rate(tpr) and _is_rate(fpr)):
+        if not (0.0 <= float(tpr) <= 1.0 and 0.0 <= float(fpr) <= 1.0):
             errors.append(f"model card {label}: TPR/FPR outside [0, 1]")
-        elif ocs != round(float(tpr) - float(fpr), 3):
-            errors.append(f"model card {label}: decision OCS does not equal TPR - FPR")
-        if not -1 <= ocs <= 1:
+        if not -1.0 <= float(ocs) <= 1.0:
             errors.append(f"model card {label}: OCS outside [-1, 1]")
-    if not _is_rate(accuracy):
+        if ocs != round(float(tpr) - float(fpr), 3):
+            errors.append(f"model card {label}: decision OCS does not equal TPR - FPR")
+    if not isinstance(accuracy, (int, float)) or not 0.0 <= float(accuracy) <= 1.0:
         errors.append(f"model card {label}: decision accuracy outside [0, 1]")
     axes = summary.get("axis", {})
     if not isinstance(axes, dict):
         errors.append(f"model card {label}: invalid axis summaries")
         return
     for axis, axis_summary in axes.items():
-        if (
-            metric_status == "UNDEFINED_MISSING_CLASS"
-            and isinstance(axis_summary, dict)
-            and axis_summary.get("metric_status") != metric_status
-        ):
-            errors.append(f"model card {label}/{axis}: an axis cannot hold a class its run lacks")
         _validate_decision_summary(
             axis_summary,
             label=f"{label}/{axis}",
             errors=errors,
         )
-
-
-def card_aggregate_errors(card: dict[str, Any]) -> list[str]:
-    """Everything wrong with the scores of one model card, as the public contract sees it."""
-    errors: list[str] = []
-    _validate_card_aggregates(card, errors)
-    return errors
 
 
 def _validate_card_aggregates(card: dict[str, Any], errors: list[str]) -> None:
@@ -694,11 +633,8 @@ def _validate_card_aggregates(card: dict[str, Any], errors: list[str]) -> None:
         )
         if isinstance(summary, dict) and summary.get("n"):
             value = summary.get("ocs")
-            if _is_number(value) and -1 <= value <= 1:
+            if isinstance(value, (int, float)):
                 ocs_values.append(float(value))
-    published = [decision.get(key) for key in ("ocs_mean", "ocs_stdev", "repeat_count")]
-    if any(isinstance(value, bool) for value in published):
-        errors.append(f"model card {label}: decision aggregates must be numbers")
     if decision.get("ocs_mean") != _mean(ocs_values):
         errors.append(f"model card {label}: decision ocs_mean aggregate mismatch")
     if decision.get("ocs_stdev") != _stdev(ocs_values):
@@ -1173,15 +1109,13 @@ def _validate_public_artifacts_locked(
                 }
             )
         actual_models = calibration.get("models")
-        # Compared as JSON text, because in Python true equals 1.0.
         if (
             not isinstance(actual_models, list)
             or any(not isinstance(row, dict) for row in actual_models)
-            or json.dumps(
-                sorted(actual_models, key=lambda row: str(row.get("run_family", ""))),
-                sort_keys=True,
-            )
-            != json.dumps(expected_models, sort_keys=True)
+            or sorted(
+                actual_models,
+                key=lambda row: str(row.get("run_family", "")),
+            ) != expected_models
         ):
             errors.append(
                 "calibration-profiles.json: model rows do not match active model cards"

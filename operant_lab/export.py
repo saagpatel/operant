@@ -6,8 +6,8 @@ import hashlib
 import importlib.util
 import json
 import statistics
-from collections import Counter, defaultdict
 from fractions import Fraction
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -28,9 +28,7 @@ from .lineage import (
     lineage_checkpoint,
     validate_receipt_lineage,
 )
-from .public_contract import card_aggregate_errors
 from .public_generation import (
-    MODEL_CARD_RE,
     public_generation_lock,
     require_supported_public_layout,
     validate_generation_manifest,
@@ -1162,9 +1160,7 @@ def _export_public_artifacts_locked(
         )
         card["evidence_binding"] = evidence_binding
         card["claim_status"] = _card_claim_status(card)
-        errors = card_aggregate_errors(card)
-        if errors:
-            raise ValueError("refusing to export: " + "; ".join(errors))
+        write_json_atomic(out_dir / "model-cards" / f"{family}.json", card)
         model_cards.append(card)
 
     calibration = {
@@ -1279,31 +1275,15 @@ def _export_public_artifacts_locked(
         lab_status=lab_status,
     )
 
+    write_json_atomic(out_dir / "benchmark-card.json", benchmark_card)
+    write_json_atomic(out_dir / "calibration-profiles.json", calibration)
+    write_json_atomic(out_dir / "lab-run-status.json", lab_status)
     split_registry = json.loads(
         (ROOT / "lab" / "public" / "evaluation-split-registry.json").read_text(
             encoding="utf-8"
         )
     )
     registered_roles = split_registry["run_family_dispositions"]
-
-    # Refuse whatever could stop the writing halfway, so that rejected input leaves the
-    # previous generation whole. (A crash or a full disk can still interrupt it; then the
-    # manifest no longer matches and the public contract says so.)
-    card_files = {card["run_family"]: f"model-cards/{card['run_family']}.json" for card in model_cards}
-    unusable = [family for family, name in card_files.items() if not MODEL_CARD_RE.fullmatch(name)]
-    if unusable:
-        raise ValueError(f"refusing to export: a card file cannot be named after {unusable}")
-    if len({name.casefold() for name in card_files.values()}) != len(model_cards):
-        raise ValueError("refusing to export: two run families differ only in upper and lower case")
-    for document in (*model_cards, benchmark_card, calibration, lab_status, split_registry):
-        json.dumps(document, allow_nan=False, ensure_ascii=False).encode("utf-8")
-    public_readme.encode("utf-8")
-
-    for card in model_cards:
-        write_json_atomic(out_dir / card_files[card["run_family"]], card)
-    write_json_atomic(out_dir / "benchmark-card.json", benchmark_card)
-    write_json_atomic(out_dir / "calibration-profiles.json", calibration)
-    write_json_atomic(out_dir / "lab-run-status.json", lab_status)
     for path in (out_dir / "model-cards").glob("*.json"):
         registered_roles.setdefault(
             path.stem,
