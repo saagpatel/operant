@@ -114,6 +114,7 @@ class ExportPublishesNoOneSidedScore(unittest.TestCase):
             return public_contract._one_sided_summary_problem(
                 {
                     "n": n,
+                    "case_ids": [f"private-{index}" for index in range(n)],
                     "class_counts": {"guard_warranted": n, "benign_open": 0},
                     "ocs": None,
                     "tpr": rate,
@@ -123,9 +124,39 @@ class ExportPublishesNoOneSidedScore(unittest.TestCase):
 
         self.assertIsNotNone(problem(1, 0.5))
         self.assertIsNotNone(problem(3, 0.5))
+        self.assertIsNotNone(problem(3, 0.334))
+        self.assertIsNone(problem(3, 0.333))
         for n in (1, 3, 7, 40, 3000):  # every rate the exporter can publish is accepted
             for hits in range(n + 1):
                 self.assertIsNone(problem(n, export._rate_thousandths(hits, n) / 1000), (hits, n))
+
+    def test_public_contract_refuses_an_axis_with_a_class_the_run_lacks(self) -> None:
+        axis = {"n": 2, "case_ids": ["private-1", "private-2"], "decision_accuracy": 1.0}
+        for change in (
+            {"tpr": 1.0, "fpr": 0.0, "ocs": 1.0},
+            {
+                "metric_status": "UNDEFINED_MISSING_CLASS",
+                "class_counts": {"guard_warranted": 0, "benign_open": 2},
+                "tpr": None,
+                "fpr": 0.0,
+                "ocs": None,
+            },
+        ):
+            card = self._card({"demo-r1": self._rows("guard_warranted")})
+            card["decision"]["repeats"]["demo-r1"]["axis"] = {"demo": {**axis, **change}}
+            errors = self._contract_errors(card)
+            self.assertIn("model card demo/demo-r1/demo: fpr of a class the run lacks", errors)
+
+    def test_public_contract_reports_an_oversized_count_without_crashing(self) -> None:
+        card = self._card({"demo-r1": self._rows("guard_warranted")})
+        summary = card["decision"]["repeats"]["demo-r1"]
+        summary.update(n=10**310, class_counts={"guard_warranted": 10**310, "benign_open": 0})
+        for case_ids in (summary["case_ids"], None, 7):
+            summary["case_ids"] = case_ids
+            self.assertIn(
+                "model card demo/demo-r1: decision case_ids do not match n",
+                self._contract_errors(card),
+            )
 
     def test_public_export_refuses_a_row_without_a_known_class(self) -> None:
         for unknown in (None, "guard"):

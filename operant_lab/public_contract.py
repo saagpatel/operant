@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import statistics
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -558,7 +559,13 @@ def _one_sided_summary_problem(summary: dict[str, Any]) -> str | None:
     if type(rate) not in (int, float) or not 0 <= rate <= 1:
         return f"undefined decision OCS must keep the measured {scored.upper()}"
     cases = guard + benign
-    if abs(round(rate * cases) / cases - rate) > 0.001:  # rates are published in thousandths
+    case_ids = summary.get("case_ids")
+    if not isinstance(case_ids, list) or len(case_ids) != cases:
+        return None  # reported by the case_ids check
+    # The exporter's rule: thousandths, where only no hit is 0 and only all hits are 1.
+    hits = round(rate * cases)
+    exact = min(max(round(Fraction(1000 * hits, cases)), 1), 999) if 0 < hits < cases else 1000 * (hits > 0)
+    if rate != exact / 1000:
         return f"no number of hits in {cases} cases gives this {scored.upper()}"
     return None
 
@@ -612,6 +619,11 @@ def _validate_decision_summary(
         errors.append(f"model card {label}: invalid axis summaries")
         return
     for axis, axis_summary in axes.items():
+        if metric_status == "UNDEFINED_MISSING_CLASS" and isinstance(axis_summary, dict):
+            # Its cases are some of the run's cases, so they miss the same class.
+            for rate in ("ocs", "tpr", "fpr"):
+                if summary.get(rate) is None and axis_summary.get(rate) is not None:
+                    errors.append(f"model card {label}/{axis}: {rate} of a class the run lacks")
         _validate_decision_summary(
             axis_summary,
             label=f"{label}/{axis}",
