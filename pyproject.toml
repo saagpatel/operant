@@ -4,7 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12"
 
 [tool.uv]
-# Dependabot brings its own uv (0.13.7 in December 2026). A higher floor stops its updates.
+# Dependabot brings its own uv (0.13.7 today). A higher floor would stop its Python updates, security ones included.
 required-version = ">=0.13.0"
 package = false
 

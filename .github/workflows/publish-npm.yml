@@ -34,6 +34,7 @@ jobs:
         with:
           node-version-file: .node-version
           # No dependency cache in a release job: every install comes from the lockfile.
+          package-manager-cache: false
 
       - name: Require the tag to match mcp/package.json
         id: version
@@ -138,6 +139,7 @@ jobs:
         with:
           node-version-file: .node-version
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
 
       - name: Require an npm that supports trusted publishing (11.5.1 or later)
         run: |

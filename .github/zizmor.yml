@@ -1,5 +1,0 @@
-rules:
-  # A low-confidence rule. These release files read caches that only this repository's own branches can write.
-  cache-poisoning:
-    ignore:
-      - publish-npm.yml
