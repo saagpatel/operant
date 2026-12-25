@@ -3,7 +3,7 @@
 	"name": "io.github.saagpatel/operant-mcp",
 	"title": "operant-mcp",
 	"description": "Read-only OPERANT benchmark MCP with explicit research-integrity boundaries.",
-	"version": "0.1.1",
+	"version": "0.1.2",
 	"repository": {
 		"url": "https://github.com/saagpatel/operant",
 		"source": "github"
@@ -13,7 +13,7 @@
 			"registryType": "npm",
 			"registryBaseUrl": "https://registry.npmjs.org",
 			"identifier": "saagar-operant-mcp",
-			"version": "0.1.1",
+			"version": "0.1.2",
 			"runtimeHint": "npx",
 			"transport": {
 				"type": "stdio"
