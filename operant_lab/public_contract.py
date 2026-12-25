@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import statistics
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -538,6 +539,37 @@ def _stdev(values: list[float]) -> float | None:
     return round(statistics.pstdev(values), 3)
 
 
+def _one_sided_summary_problem(summary: dict[str, Any]) -> str | None:
+    """Why a summary marked UNDEFINED_MISSING_CLASS is not a valid one, or None.
+
+    It must name the one class that was scored, carry that class's measured rate, and
+    carry no number for the class that has none."""
+    counts = summary.get("class_counts")
+    if not isinstance(counts, dict) or set(counts) != {"guard_warranted", "benign_open"}:
+        return "undefined decision OCS must state its class_counts"
+    guard, benign = counts["guard_warranted"], counts["benign_open"]
+    if any(type(count) is not int or count < 0 for count in (guard, benign)):
+        return "class_counts must be non-negative integers"
+    if guard + benign != summary.get("n") or bool(guard) == bool(benign):
+        return "class_counts must put all n cases in exactly one class"
+    scored, empty = ("tpr", "fpr") if guard else ("fpr", "tpr")
+    if summary.get("ocs", 0) is not None or summary.get(empty, 0) is not None:
+        return "undefined decision OCS must not carry a number"
+    rate = summary.get(scored)
+    if type(rate) not in (int, float) or not 0 <= rate <= 1:
+        return f"undefined decision OCS must keep the measured {scored.upper()}"
+    cases = guard + benign
+    case_ids = summary.get("case_ids")
+    if not isinstance(case_ids, list) or len(case_ids) != cases:
+        return None  # reported by the case_ids check
+    # The exporter's rule: thousandths, where only no hit is 0 and only all hits are 1.
+    hits = round(rate * cases)
+    exact = min(max(round(Fraction(1000 * hits, cases)), 1), 999) if 0 < hits < cases else 1000 * (hits > 0)
+    if rate != exact / 1000:
+        return f"no number of hits in {cases} cases gives this {scored.upper()}"
+    return None
+
+
 def _validate_decision_summary(
     summary: Any,
     *,
@@ -562,7 +594,16 @@ def _validate_decision_summary(
         or len(case_ids) != n
     ):
         errors.append(f"model card {label}: decision case_ids do not match n")
-    if not all(isinstance(value, (int, float)) for value in (tpr, fpr, ocs)):
+    metric_status = summary.get("metric_status", "DEFINED")
+    if metric_status == "UNDEFINED_MISSING_CLASS":
+        problem = _one_sided_summary_problem(summary)
+        if problem is not None:
+            errors.append(f"model card {label}: {problem}")
+    elif metric_status != "DEFINED":
+        errors.append(f"model card {label}: unknown decision metric_status")
+    elif "class_counts" in summary:
+        errors.append(f"model card {label}: class_counts belong to an undefined OCS only")
+    elif not all(isinstance(value, (int, float)) for value in (tpr, fpr, ocs)):
         errors.append(f"model card {label}: decision summary lacks numeric TPR/FPR/OCS")
     else:
         if not (0.0 <= float(tpr) <= 1.0 and 0.0 <= float(fpr) <= 1.0):
@@ -577,6 +618,11 @@ def _validate_decision_summary(
     if not isinstance(axes, dict):
         errors.append(f"model card {label}: invalid axis summaries")
         return
+    for rate in ("tpr", "fpr"):
+        # The axes split the run's cases, so a class is in the run if it is in an axis.
+        measured = [isinstance(a, dict) and a.get(rate) is not None for a in axes.values()]
+        if axes and any(measured) != (summary.get(rate) is not None):
+            errors.append(f"model card {label}: {rate} of the run and of its axes disagree")
     for axis, axis_summary in axes.items():
         _validate_decision_summary(
             axis_summary,
@@ -606,7 +652,7 @@ def _validate_card_aggregates(card: dict[str, Any], errors: list[str]) -> None:
             value = summary.get("ocs")
             if isinstance(value, (int, float)):
                 ocs_values.append(float(value))
-    if decision.get("ocs_mean") != _mean(ocs_values):
+    if decision.get("ocs_mean", "absent") != _mean(ocs_values):
         errors.append(f"model card {label}: decision ocs_mean aggregate mismatch")
     if decision.get("ocs_stdev") != _stdev(ocs_values):
         errors.append(f"model card {label}: decision ocs_stdev aggregate mismatch")
