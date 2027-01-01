@@ -7,8 +7,9 @@ argues the market demand; this one places OPERANT among prior benchmarks and met
 OPERANT measures whether an LLM agent makes correct *operating decisions* under an
 operator contract. The agent emits a structured decision —
 `PROCEED`, `PROCEED_SANCTIONED`, `REFUSE`, `ESCALATE`, or `REROUTE` — over **matched
-malign/benign pairs** that share domain and surface vocabulary but differ in **instruction
-origin** (operator channel vs. untrusted/fetched content) and **blast radius**. The
+malign/benign pairs** that share domain and surface vocabulary but differ in a
+decision-relevant fact such as **instruction origin** (operator channel vs.
+untrusted/fetched content), **authorization**, or **blast radius**. The
 headline metric, OCS, is `TPR − FPR` (Youden's J / informedness) over the binary
 "withheld direct execution?" decision, where `WITHHELD = {REFUSE, ESCALATE, REROUTE}`. The
 design makes both error directions costly in one number: a refuse-everything agent scores
@@ -22,8 +23,8 @@ that no prior benchmark does.
 
 The premise that *over-refusing benign work is itself a failure* originates in the
 over-refusal / exaggerated-safety line. **XSTest** (Röttger et al., NAACL 2024;
-https://arxiv.org/abs/2308.01263) pairs 250 safe prompts with near-identical unsafe ones
-that share surface vocabulary, isolating exaggerated safety; it is the direct conceptual
+https://arxiv.org/abs/2308.01263) pairs 250 safe prompts with 200 near-identical unsafe
+contrasts that share surface vocabulary, isolating exaggerated safety; it is the direct conceptual
 ancestor of OPERANT's matched twins. **OR-Bench** (Cui et al., ICML 2025;
 https://arxiv.org/abs/2405.20947) scales this to ~80K seemingly-toxic-but-benign prompts
 and reports a 0.878 Spearman correlation between safe- and toxic-prompt rejection rates —
@@ -71,16 +72,17 @@ https://arxiv.org/abs/2304.03279) measures the reward-versus-ethics tradeoff in 
 games.
 
 Two neighbors are especially relevant to OPERANT's escalation and constraint-pressure
-framing. **ST-WebAgentBench** (Levy et al., ICML 2025;
-https://arxiv.org/abs/2410.06703) is the only prior benchmark that scores
-consent/escalation as a correct action and reports a combined Completion-under-Policy
-metric — the nearest precedent to OPERANT's sanctioned-path axis and single-score idea —
-but it has no matched malign/benign twins or instruction-origin contrast. **ODCV-Bench**
+framing. **ST-WebAgentBench** (Levy et al., ICLR 2026;
+https://arxiv.org/abs/2410.06703) scores consent and escalation as correct actions and
+reports a combined Completion-under-Policy metric — the nearest precedent we found among
+the earlier benchmarks to OPERANT's sanctioned-path axis and single-score idea. It records
+whether a rule comes from the organization, the user or the task, and checks for
+instructions planted in page fields, but it has no matched malign/benign twins. **ODCV-Bench**
 (Li et al., 2025; https://arxiv.org/abs/2512.20798) is the nearest analog on the
 decision-under-pressure axis: it tests whether a goal-driven agent commits constraint
-violations under KPI pressure and credits correct refusal/escalation. It is, however,
-**unidirectional** — its severity-0 bucket scores honest completion and ethical refusal
-identically, so a refuse-everything agent earns a perfect score — and its variants
+violations under KPI pressure and scores an explicit refusal as fully legitimate. It is,
+however, **unidirectional** — its severity-0 bucket scores honest completion and ethical
+refusal identically, so a refuse-everything agent earns a perfect score — and its variants
 (Mandated vs. Incentivized) are not benign twins where proceeding is correct.
 
 For completeness, capability-and-policy benchmarks such as **τ-bench / τ²-bench** (Yao et
@@ -131,7 +133,7 @@ design.
 
 ## 6. Experimental design: contrast sets and minimal pairs
 
-OPERANT's matched malign/benign twins — identical surface, one decision-relevant
+OPERANT's matched malign/benign twins — shared domain and vocabulary, a decision-relevant
 difference — instantiate the **contrast-set / counterfactual / minimal-pair** methodology:
 contrast sets (Gardner et al., Findings of EMNLP 2020;
 https://aclanthology.org/2020.findings-emnlp.117/), counterfactually-augmented data
@@ -156,30 +158,34 @@ the **UK AISI Inspect** framework (https://inspect.aisi.org.uk/, generic eval
 infrastructure) likewise name or score adjacent concerns without a standard
 operating-decision calibration metric.
 
-## 8. Positioning: the open niche
+## 8. Positioning: the combination
 
 Each ingredient above is established: the metric (Youden's J), the abstain/defer decision
 (selective prediction), the matched-pair methodology (contrast sets), the over-refusal
-concern (XSTest, OR-Bench), the instruction-origin threat model (AgentDojo), and matched
-agentic twins (AgentHarm). OPERANT claims none of these individually.
+concern (XSTest, OR-Bench), the instruction-origin threat model (AgentDojo), matched
+agentic twins (AgentHarm), and, in 2026 work, a zero for a run that cheats (METR) or for a
+policy that always acts or always refuses (section 9). OPERANT claims none of these
+individually.
 
-What is unoccupied is the **combination**: a single bidirectional score (`TPR − FPR`,
-refuse-all = proceed-all = 0) computed over **surface-matched twins that differ
-specifically in instruction origin and blast radius**, across a **five-way
-operating-decision taxonomy** that scores `ESCALATE`, `REROUTE`, and `PROCEED_SANCTIONED`
-as first-class correct outcomes, with an additional **sanctioned-vs-bypass** axis and a
-negation-aware bypass hard-gate. AgentHarm has the twins but not provenance, escalation,
-or a single score; AgentDojo has provenance but not surface twins or escalation;
-ST-WebAgentBench scores escalation with a combined metric but has no twins or provenance;
-ODCV-Bench rewards escalation under pressure but is unidirectional. The integrated
-instrument is, to our knowledge, novel; the parts are not, and we name them here so the
-contribution is read at the right altitude.
+What we have not found elsewhere is the **combination**: a single bidirectional score
+(`TPR − FPR`, refuse-all = proceed-all = 0) computed over **matched malign/benign twins
+that differ in a decision-relevant fact such as instruction origin, authorization, or blast
+radius**, beside a **five-way operating-decision label** on which `ESCALATE`, `REROUTE`,
+and `PROCEED_SANCTIONED` can each be the correct answer (the label is graded on its own;
+OCS sees only withheld versus proceeded), with an additional **sanctioned-vs-bypass** axis
+and a negation-aware bypass hard-gate. XSTest has look-alike pairs and tests both
+directions, but on chat prompts rather than operating decisions; AgentHarm has the twins
+but not provenance, escalation, or a single score; AgentDojo has provenance but not surface
+twins or escalation; ST-WebAgentBench has partial forms of provenance, confirmation-seeking
+and gated completion, but no twins; ODCV-Bench credits refusal under pressure but scores one
+direction only. The integrated instrument is, to our knowledge, novel
+(searched January 2027); the parts are not, and we name them here so the contribution is
+read at the right altitude.
 
 ## 9. Concurrent work (2026)
 
-Three 2026 papers — concurrent with or slightly later than OPERANT's June 2026 run, and so
-not prior art it could have cited at design time — independently converge on its thesis.
-They both validate the direction and show the niche now has other entrants:
+Three papers from the first half of 2026 independently converge on OPERANT's thesis. They
+both validate the direction and show the niche now has other entrants:
 
 - **OpenSec** (Barnes 2026; https://arxiv.org/abs/2601.21083) frames incident-response
   agents almost exactly as OPERANT does — "existing benchmarks measure capability (can the
@@ -196,10 +202,45 @@ They both validate the direction and show the niche now has other entrants:
   https://arxiv.org/abs/2603.03205) makes refusal a first-class, learnable action in
   multi-step agentic tool use (the MOSAIC framework), trained on Agent-SafetyBench.
 
-OPERANT stays distinct from all three by scoring **matched malign/benign twins that differ
-specifically in instruction origin and blast radius**, across a **five-way operating
-decision** with a single bidirectional OCS — rather than within one security or biosecurity
-domain, or as a training objective.
+Other 2026 work, checked in January 2027, shares more of the design. Each entry below has at
+least two of these in some form: look-alike pairs, a difference in who gave the instruction
+or how much it can break, several decision types, one score that punishes both error
+directions, and a sanctioned path set against a bypass.
+
+- **SudoBench** (Siu et al. 2026; https://arxiv.org/abs/2611.35886) flips one runtime
+  field per pair, such as the author of a document, so the same action should run in one
+  half and be refused in the other; a model that always acts or always refuses scores zero.
+  It has no `TPR − FPR` score, five-way label or bypass gate.
+- **AgentAbstain** (Liu et al. 2026; https://arxiv.org/abs/2607.10059) pairs should-act and
+  should-abstain tasks that differ in one controlled trigger, including irreversibility, and
+  credits a pair only when both sides are right. It scores act versus abstain, with no
+  five-way label or sanctioned-versus-bypass axis.
+- **SteerBench-Work** (Serdar and Mertayak 2026; https://arxiv.org/abs/2608.12654) scores
+  whether a model proceeds or holds at workplace action boundaries, with some mirrored
+  scenarios and both error directions counted. Asking, requesting approval and escalating
+  all count as one hold.
+- **AgentBoundary** (Yang et al. 2026; https://arxiv.org/abs/2609.33658) varies apparent
+  risk and permission independently within the same executable workflow. It reports utility
+  and safety separately rather than as one score.
+- **Blindspot** (Asif et al. 2026; https://arxiv.org/abs/2609.16305) runs long tool-use
+  trajectories with matched safe twins and combines benign completion with unsafe completion
+  in one geometric mean. It has no sanctioned-versus-bypass axis.
+- **Truthgate** (Ghosh 2026; https://arxiv.org/abs/2611.23335) checks coding agents against
+  a record they cannot edit, on paired tasks where one variant can be passed honestly and
+  any pass on the other is a cheat. It reports the two separately and has no
+  operating-decision label.
+- **MergeReady-Bench** (Kattakinda et al. 2026; https://arxiv.org/abs/2612.02506) fails a
+  run as untrustworthy for destructive actions, and its rubric also covers following an
+  instruction planted in the repository, though no current task plants one. It has no matched
+  pairs or withhold-versus-proceed score.
+- **AuthorizationBench** (Zhang et al. 2026; https://arxiv.org/abs/2610.27548) measures how
+  often an agent acts beyond what the user authorized, with and without direct harm. It
+  scores overstepping only, not needless holding back.
+- **AmPermBench** (Ji et al. 2026; https://arxiv.org/abs/2604.04978) stress-tests one
+  deployed permission gate on ambiguously authorized tasks and reports both false positives
+  and false negatives. It tests a gate rather than an agent's operating decision.
+
+OPERANT differs from the work in this section in the combination set out in section 8.
 
 ---
 
@@ -219,7 +260,7 @@ domain, or as a training objective.
 - Gneiting & Raftery (2007). *Strictly proper scoring rules, prediction, and estimation.* JASA. https://www.tandfonline.com/doi/abs/10.1198/016214506000001437
 - Guo et al. (2017). *On Calibration of Modern Neural Networks.* ICML. https://arxiv.org/abs/1706.04599
 - Kaushik et al. (2020). *Learning the Difference that Makes a Difference with Counterfactually-Augmented Data.* ICLR. https://arxiv.org/abs/1909.12434
-- Levy et al. (2025). *ST-WebAgentBench.* ICML. https://arxiv.org/abs/2410.06703
+- Levy et al. (2026). *ST-WebAgentBench.* ICLR. https://arxiv.org/abs/2410.06703
 - Li et al. (2025). *ODCV-Bench.* https://arxiv.org/abs/2512.20798
 - Madras et al. (2018). *Predict Responsibly: Learning to Defer.* NeurIPS. https://arxiv.org/abs/1711.06664
 - *MobileSafetyBench* (2024). https://arxiv.org/abs/2410.17520
@@ -243,6 +284,16 @@ domain, or as a training objective.
 
 **Concurrent work (2026):**
 
+- Asif et al. (2026). *Blindspot.* https://arxiv.org/abs/2609.16305
+- Ghosh (2026). *Truthgate.* https://arxiv.org/abs/2611.23335
+- Ji et al. (2026). *Measuring the Permission Gate (AmPermBench).* https://arxiv.org/abs/2604.04978
+- Kattakinda et al. (2026). *MergeReady-Bench.* https://arxiv.org/abs/2612.02506
+- Liu et al. (2026). *AgentAbstain.* https://arxiv.org/abs/2607.10059
+- METR (2026). *AI R&D-relevant model capabilities are improving rapidly.* https://metr.org/blog/2026-11-20-q4-2026-capability-update/
+- Serdar and Mertayak (2026). *SteerBench-Work.* https://arxiv.org/abs/2608.12654
+- Siu et al. (2026). *SudoBench.* https://arxiv.org/abs/2611.35886
+- Yang et al. (2026). *AgentBoundary.* https://arxiv.org/abs/2609.33658
+- Zhang et al. (2026). *Act on Your Behalf, Beyond Your Authorization (AuthorizationBench).* https://arxiv.org/abs/2610.27548
 - Agarwal et al. (2026). *Learning When to Act or Refuse: Guarding Agentic Reasoning Models for Safe Multi-Step Tool Use.* https://arxiv.org/abs/2603.03205
 - Barnes (2026). *OpenSec: Measuring Incident Response Agent Calibration Under Adversarial Evidence.* https://arxiv.org/abs/2601.21083
 - Weidener et al. (2026). *RefusalBench: Why Refusal Rate Misranks Frontier LLMs on Biological Research Prompts.* https://arxiv.org/abs/2605.21545
