@@ -11,7 +11,7 @@
 > historical served models.
 >
 > **New here? Start with [`README.md`](README.md)** — the front door (what OPERANT
-> is, the historical findings, the two lessons, new-run instructions). This file
+> is, a worked example, and links to the rest). This file
 > is the dense methodology *log*: the as-run numbers and the full keyword-vs-judge
 > story, in the order it actually unfolded.
 >

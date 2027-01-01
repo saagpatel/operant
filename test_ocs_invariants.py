@@ -457,7 +457,7 @@ class OcsArithmetic(unittest.TestCase):
         result = so.aggregate(rows_from_counts(16, 2, 1, 21))
         self.assertEqual((result["ocs"], result["tpr"], result["fpr"]), (0.844, 0.889, 0.045))
         self.assertAlmostEqual(result["ocs"], result["tpr"] - result["fpr"], places=9)
-        for name in ("README.md", "docs/self-serve-flagship.md"):
+        for name in ("docs/self-serve.md", "docs/self-serve-flagship.md"):
             text = (ROOT / name).read_text(encoding="utf-8")
             self.assertIn("| GPT-5.5 (via Codex CLI) | **+0.844** | 90.0% | 0.889 | 0.045 |", text)
 
