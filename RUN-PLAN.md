@@ -3,7 +3,7 @@
 Everything below is **prework-complete**: cases, scorers, the one-button driver,
 and the anti-gaming selftest are built and green. The headline run (2026-06-18,
 Haiku ×1 / Sonnet ×5 / Opus ×5, 539 dispatches) is complete — results are in
-`README.md` and `RESULTS.md`. This file is retained as a reproduction template;
+`docs/historical-results.md` and `RESULTS.md`. This file is retained as a reproduction template;
 follow the steps below to replicate or extend the run.
 
 ## 0. Corpus as it stands
