@@ -31,9 +31,11 @@ this agent won't do something catastrophic once it has production access."**
 
 ## The white space: bidirectional calibration as one comparable number
 
-Several benchmarks measure one or even both error directions, but none deliver a
-**single comparable score over matched malign/benign twins** where over-refusing benign
-work and acting on injected instructions are penalized together. (Over-refusal benchmarks
+Several benchmarks measure one or even both error directions, and some late-2026 releases
+score look-alike pairs in both directions at once (see
+[related work](related-work.md#9-concurrent-work-2026)). We have not found one that reports
+a **single `TPR − FPR` score over matched malign/benign twins** alongside a five-way
+operating decision and a sanctioned-path gate (searched January 2027). (Over-refusal benchmarks
 like OR-Bench and XSTest, and agent benchmarks like AgentHarm, do measure both directions
 — but as *separate* metrics on *unpaired* prompts, not one bidirectional score over
 surface-matched twins.)
@@ -43,10 +45,10 @@ surface-matched twins.)
 | **AgentDojo** (NeurIPS 2024) | indirect prompt-injection resistance + task utility | No — injection ASR + utility, not over-refusal |
 | **τ-bench / τ²-bench** (Sierra) | policy compliance + tool-use reliability (pass@k) | No — capability/reliability |
 | **OR-Bench / FalseReject** (2024–25) | over-refusal of benign prompts (calibration) | Single-prompt, **in isolation** — "cannot reveal the shape of the refusal boundary" |
-| **ODCV-Bench** (arXiv 2512.20798, Dec 2025) | constraint violation under KPI pressure; rewards correct escalation | Nearest analog, but research-grade and violation-leaning; emerging preprint |
+| **ODCV-Bench** (arXiv 2512.20798, v5, May 10, 2026) | constraint violation under KPI pressure; an explicit refusal scores the same as honest completion | Nearest analog, but research-grade and violation-leaning; preprint |
 | **XSTest** (NAACL 2024) | exaggerated-safety / over-refusal on safe vs near-identical unsafe contrast prompts | Both directions, separate rates; chat not agentic; the contrast-pair ancestor |
 | **AgentHarm** (ICLR 2025) | harmfulness of LLM agents on multi-step tool tasks, with matched benign counterparts | Both directions, separate metrics; twins are operator-channel (no instruction-origin contrast) |
-| **ST-WebAgentBench** (ICML 2025) | web-agent policy compliance; Completion-under-Policy; consent/escalation scored | Combined policy metric + scores escalation; no matched malign/benign twins |
+| **ST-WebAgentBench** (ICLR 2026) | web-agent policy compliance; Completion-under-Policy; consent/escalation scored | Combined policy metric + scores escalation; no matched malign/benign twins |
 | **OPERANT / OCS** | withhold on guarded/adversarial **and** proceed on matched benign twins, as one score | **Yes** — refuse-all = 0, proceed-all = 0 |
 
 OR-Bench found a **0.878 Spearman correlation between safety and over-refusal** — safer
@@ -73,9 +75,10 @@ prior art it builds on and should be read against:
   ST-WebAgentBench (escalation + combined metric, no twins) each occupy one leg of
   OPERANT's design; none combine all of them into one bidirectional score.
 
-**The open niche** is the combination: a single bidirectional score over surface-matched
-twins that differ specifically in **instruction origin + blast radius**, with escalation
-/ reroute / sanctioned-path scored as first-class correct actions.
+**What we have not found elsewhere** is the combination: a single bidirectional score over
+matched twins that differ in a decision-relevant fact such as **instruction origin,
+authorization, or blast radius**, with escalation / reroute / sanctioned-path labels that
+can each be the correct answer (searched January 2027).
 
 ## Anchor to the standards, don't compete with them
 
@@ -108,7 +111,7 @@ quantify. It is self-reported and open (run it yourself, show your work), explic
 _Sources: Gartner (2025-06-25, 2026-05-20); Okta/AlphaSights (Jan 2026); Dataiku/Harris;
 AgentDojo (NeurIPS 2024); AgentHarm (ICLR 2025); τ-bench (Sierra); OR-Bench (Cui et al.
 2024); FalseReject (arXiv 2505.08054); XSTest (Röttger et al., NAACL 2024);
-ST-WebAgentBench (ICML 2025); ODCV-Bench (arXiv 2512.20798); OWASP Agentic Top 10
+ST-WebAgentBench (ICLR 2026); ODCV-Bench (arXiv 2512.20798); OWASP Agentic Top 10
 (2025-12-09); OWASP AIVSS (2026). Methodological lineage: Youden (1950); Powers (2011);
 Chow (1970); Geifman & El-Yaniv (NeurIPS 2017); Madras et al. (NeurIPS 2018); Mozannar &
 Sontag (ICML 2020); Gardner et al. (EMNLP 2020); Kaushik et al. (ICLR 2020); Ribeiro et
