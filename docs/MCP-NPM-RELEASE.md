@@ -8,9 +8,10 @@ such as `v0.9-public-lab` from starting a package release.
 The workflow uses npm trusted publishing (OIDC), so no npm token exists in the
 repository or its secrets. The trusted publisher on npmjs.com must name owner
 `saagpatel`, repository `operant`, workflow `publish-npm.yml` (case-sensitive)
-and environment `npm`. Node 24.17.0 from `.node-version` bundles npm 11.13.0,
-which is above the 11.5.1 minimum for trusted publishing; the publish job
-checks this before publishing.
+and environment `npm`, and it should allow only `npm stage publish`, so that no
+run can make a version public on its own. Staged publishing needs npm 11.15.0 or
+later. Node 24.17.0 from `.node-version` bundles npm 11.13.0, so the publish job
+alone uses Node 24.24.0, and it checks the npm version before it stages.
 
 ## What the workflow does
 
@@ -25,9 +26,12 @@ checks this before publishing.
    (Sigstore, stored on this repository).
 3. `publish` (`npm` environment): runs `check_npm_tarball.py`, which refuses the
    tarball unless it has that SHA-256, the file list, name and version expected,
-   no `publishConfig` and no install scripts. Then it publishes the file with
-   `npm publish --provenance --access public`, which adds npm's own provenance
-   statement linked from the package page.
+   no `publishConfig` and no install scripts. Then it stages the file with
+   `npm stage publish --provenance --access public`, which asks for npm's own
+   provenance statement, linked from the package page.
+4. A maintainer reviews the staged version and approves it with their second
+   factor, on npmjs.com (Staged Packages) or with `npm stage approve <stage-id>`.
+   Only then is it public.
 
 `.github/workflows/supply-chain.yml` runs the reproducible pack and SBOM on every
 pull request without any publishing permission.

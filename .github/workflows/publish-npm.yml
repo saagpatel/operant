@@ -5,6 +5,8 @@ name: Publish MCP package to npm
 # file name (publish-npm.yml, case-sensitive) and the `npm` environment.
 # Tags use an `mcp-v` prefix so benchmark tags such as v0.9-public-lab never
 # trigger a package release.
+# A run only stages the release. It goes public when a maintainer approves the
+# staged version with their second factor, on npmjs.com or with `npm stage approve`.
 on:
   push:
     tags: ["mcp-v*"]
@@ -150,23 +152,26 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
-            /.node-version
             /check_npm_tarball.py
           sparse-checkout-cone-mode: false
 
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version-file: .node-version
+          # .node-version's 24.17.0 bundles npm 11.13.0, which cannot stage a release.
+          # This job builds nothing, so only it takes a newer Node.
+          node-version: 24.24.0
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
-      - name: Require an npm that supports trusted publishing (11.5.1 or later)
+      # Staged publishing needs npm 11.15.0 or later: https://docs.npmjs.com/staged-publishing
+      - name: Require an npm that can stage a release (11.15.0 or later)
         run: |
           npm_version="$(npm --version)"
+          echo "npm $npm_version"
           node -e 'const v = process.argv[1].split(".").map(Number);
-            const ok = v[0] > 11 || (v[0] === 11 && (v[1] > 5 || (v[1] === 5 && v[2] >= 1)));
-            if (!ok) { console.error("npm " + process.argv[1] + " is older than 11.5.1"); process.exit(1); }' "$npm_version"
+            const ok = v[0] > 11 || (v[0] === 11 && v[1] >= 15);
+            if (!ok) { console.error("npm " + process.argv[1] + " is older than 11.15.0"); process.exit(1); }' "$npm_version"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -183,9 +188,9 @@ jobs:
           SHA256: ${{ needs.build.outputs.sha256 }}
         run: python3 -I check_npm_tarball.py "$FILE" "$TAG" "$SHA256"
 
-      - name: Publish the exact attested tarball
+      - name: Stage the exact attested tarball for approval
         env:
           VERSION: ${{ needs.build.outputs.version }}
         # No NODE_AUTH_TOKEN: npm exchanges the GitHub OIDC token for a
         # short-lived publish credential through the trusted publisher.
-        run: npm publish "./dist-npm/saagar-operant-mcp-$VERSION.tgz" --provenance --access public
+        run: npm stage publish "./dist-npm/saagar-operant-mcp-$VERSION.tgz" --provenance --access public
